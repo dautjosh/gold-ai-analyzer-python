@@ -7,9 +7,5 @@ services:
     startCommand: gunicorn app:server --bind 0.0.0.0:$PORT
     healthCheckPath: /health
     envVars:
-      - key: TWELVE_DATA_API_KEY
+      - key: SIFTING_API_KEY
         sync: false
-      - key: OPENAI_API_KEY
-        sync: false
-      - key: OPENAI_MODEL
-        value: gpt-5.4-mini
