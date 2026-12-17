@@ -1,19 +1,66 @@
-"""Server-side Twelve Data access. API keys are never sent to the browser."""
+"""Server-side SiftingIO market data access. API keys never reach the browser."""
 from __future__ import annotations
 
 import os
-import requests
-import pandas as pd
 import time
+from datetime import datetime, timedelta, timezone
+
+import pandas as pd
+import requests
+
+BASE_URL = "https://api.sifting.io/v1/hist"
+INTERVALS = {
+    "5min": ("5m", timedelta(minutes=5)),
+    "15min": ("15m", timedelta(minutes=15)),
+    "30min": ("30m", timedelta(minutes=30)),
+    "1h": ("1h", timedelta(hours=1)),
+    "4h": ("4h", timedelta(hours=4)),
+    "1day": ("1d", timedelta(days=1)),
+}
+SYMBOLS = {
+    "XAU/USD": ("commodities", "XAUUSD"),
+    "BTC/USD": ("crypto", "BTCUSD"),
+}
 
 _CACHE: dict[tuple[str, str, int], tuple[float, pd.DataFrame]] = {}
 _CACHE_TTL_SECONDS = 60
 
-BASE_URL = "https://api.twelvedata.com/time_series"
-
 
 class MarketDataError(RuntimeError):
     pass
+
+
+def _route_for_symbol(symbol: str) -> tuple[str, str]:
+    try:
+        return SYMBOLS[symbol]
+    except KeyError as exc:
+        raise MarketDataError(f"Unsupported market symbol: {symbol}") from exc
+
+
+def _bars_to_frame(payload: dict) -> pd.DataFrame:
+    """Convert SiftingIO's {data:[{t,o,h,l,c,v}]} response to analyzer columns."""
+    bars = payload.get("data")
+    if not isinstance(bars, list) or not bars:
+        detail = payload.get("message") or payload.get("error") or "No historical bars returned."
+        raise MarketDataError(str(detail))
+
+    frame = pd.DataFrame(bars).rename(columns={
+        "t": "timestamp_ms", "o": "open", "h": "high",
+        "l": "low", "c": "close", "v": "volume",
+    })
+    required = ["timestamp_ms", "open", "high", "low", "close"]
+    missing = [name for name in required if name not in frame.columns]
+    if missing:
+        raise MarketDataError("SiftingIO response is missing fields: " + ", ".join(missing))
+
+    frame["datetime"] = pd.to_datetime(frame.pop("timestamp_ms"), unit="ms", utc=True, errors="coerce")
+    for column in ("open", "high", "low", "close", "volume"):
+        if column not in frame:
+            frame[column] = 0
+        frame[column] = pd.to_numeric(frame[column], errors="coerce")
+
+    frame = frame.dropna(subset=["datetime", "open", "high", "low", "close"])
+    return frame[["datetime", "open", "high", "low", "close", "volume"]]
 
 
 def fetch_candles(symbol: str = "XAU/USD", interval: str = "15min", outputsize: int = 300) -> pd.DataFrame:
@@ -21,37 +68,64 @@ def fetch_candles(symbol: str = "XAU/USD", interval: str = "15min", outputsize: 
     cached = _CACHE.get(cache_key)
     if cached and time.monotonic() - cached[0] < _CACHE_TTL_SECONDS:
         return cached[1].copy()
-    api_key = os.getenv("TWELVE_DATA_API_KEY", "").strip()
+
+    api_key = os.getenv("SIFTING_API_KEY", "").strip()
     if not api_key:
-        raise MarketDataError("TWELVE_DATA_API_KEY is not configured on the Python host.")
-    response = requests.get(
-        BASE_URL,
-        params={"symbol": symbol, "interval": interval, "outputsize": min(max(outputsize, 50), 500),
-                "apikey": api_key, "format": "JSON", "timezone": "UTC"},
-        timeout=25,
-    )
-    response.raise_for_status()
-    payload = response.json()
-    if "values" not in payload:
-        message = payload.get("message") or payload.get("code") or "No candle data returned."
-        raise MarketDataError(str(message))
-    frame = pd.DataFrame(payload["values"])
-    for column in ("open", "high", "low", "close", "volume"):
-        if column not in frame:
-            frame[column] = 0
-        frame[column] = pd.to_numeric(frame[column], errors="coerce")
-    frame["datetime"] = pd.to_datetime(frame["datetime"], utc=True, errors="coerce")
-    frame = frame.dropna(subset=["datetime", "open", "high", "low", "close"])
-    frame = frame.sort_values("datetime").drop_duplicates("datetime").reset_index(drop=True)
-    # Provider timestamps mark candle opens. Exclude the still-forming final bar.
-    duration = {"5min": pd.Timedelta(minutes=5), "15min": pd.Timedelta(minutes=15),
-                "30min": pd.Timedelta(minutes=30), "1h": pd.Timedelta(hours=1),
-                "4h": pd.Timedelta(hours=4), "1day": pd.Timedelta(days=1)}.get(interval)
-    if duration is None:
+        raise MarketDataError("SIFTING_API_KEY is not configured on the Python host.")
+
+    if interval not in INTERVALS:
         raise MarketDataError("Unsupported interval: " + interval)
-    now = pd.Timestamp.now(tz="UTC")
-    frame = frame.loc[frame["datetime"] + duration <= now].reset_index(drop=True)
+
+    venue, provider_symbol = _route_for_symbol(symbol)
+    provider_interval, duration = INTERVALS[interval]
+    limit = min(max(int(outputsize), 50), 500)
+    now = datetime.now(timezone.utc)
+    # The endpoint requires a start bound. Request a wider window to account
+    # for market closures and sparse periods, while limiting returned bars.
+    start = now - duration * (limit * 4)
+
+    url = f"{BASE_URL}/{venue}/{provider_symbol}/bars"
+    try:
+        response = requests.get(
+            url,
+            headers={
+                "X-API-Key": api_key,
+                "Accept": "application/json",
+                "Accept-Encoding": "gzip",
+            },
+            params={
+                "start": start.isoformat(timespec="seconds").replace("+00:00", "Z"),
+                "end": now.isoformat(timespec="seconds").replace("+00:00", "Z"),
+                "interval": provider_interval,
+                "order": "desc",
+                "limit": limit,
+            },
+            timeout=30,
+        )
+        if not response.ok:
+            try:
+                error_payload = response.json()
+                detail = error_payload.get("message") or error_payload.get("error") or response.reason
+            except ValueError:
+                detail = response.reason
+            raise MarketDataError(f"SiftingIO returned HTTP {response.status_code}: {detail}")
+        payload = response.json()
+    except requests.RequestException as exc:
+        raise MarketDataError(f"Could not reach SiftingIO: {exc}") from exc
+    except ValueError as exc:
+        raise MarketDataError("SiftingIO returned an unreadable JSON response.") from exc
+
+    frame = _bars_to_frame(payload)
+    frame = frame.sort_values("datetime").drop_duplicates("datetime").reset_index(drop=True)
+
+    # Provider timestamps mark candle opens. Exclude any still-forming final bar.
+    now_ts = pd.Timestamp.now(tz="UTC")
+    frame = frame.loc[frame["datetime"] + pd.Timedelta(duration) <= now_ts].reset_index(drop=True)
     if len(frame) < 50:
-        raise MarketDataError(f"Only {len(frame)} valid candles received; at least 50 are required.")
+        raise MarketDataError(
+            f"Only {len(frame)} completed candles received for {symbol} {interval}; at least 50 are required."
+        )
+
+    frame = frame.tail(limit).reset_index(drop=True)
     _CACHE[cache_key] = (time.monotonic(), frame.copy())
     return frame
