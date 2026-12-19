@@ -87,7 +87,7 @@ def refresh_market(n, symbol, timeframe, mode):
         payload = {"candles": df.tail(300).assign(datetime=df.datetime.astype(str)).to_dict("records"),
                    "analysis": result, "symbol": symbol, "timeframe": timeframe, "mode": mode,
                    "timeframe_scans": scans, "updated": datetime.now(timezone.utc).isoformat()}
-        return payload, f"FRESH • {len(df)} completed candles • Updated {datetime.now(timezone.utc).strftime('%H:%M:%S UTC')}", ""
+        return payload, f"FRESH • {len(df)} completed candles • ANALYSED MODE: {mode} • Updated {datetime.now(timezone.utc).strftime('%H:%M:%S UTC')}", ""
     except (MarketDataError, Exception) as exc:
         return no_update, "DATA UNAVAILABLE", html.Div(str(exc), className="error")
 
