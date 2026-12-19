@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
 import pandas as pd
@@ -74,12 +75,15 @@ app.layout = html.Div([
 )
 def refresh_market(n, symbol, timeframe, mode):
     try:
-        scans = {}
-        scan_frames = {}
-        for label, interval in INTERVALS.items():
-            frame = fetch_candles(symbol, interval, 300)
-            scan_frames[label] = frame
-            scans[label] = read_timeframe(frame)
+        # Fetch the six timeframe datasets concurrently. A small worker cap
+        # reduces serial waiting without creating a large provider request burst.
+        items = list(INTERVALS.items())
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            frames = list(pool.map(
+                lambda item: fetch_candles(symbol, item[1], 300), items
+            ))
+        scan_frames = {label: frame for (label, _), frame in zip(items, frames)}
+        scans = {label: read_timeframe(scan_frames[label]) for label, _ in items}
         selected_label = next(label for label, interval in INTERVALS.items() if interval == timeframe)
         df = scan_frames[selected_label]
         result = build_research(df, scans, mode)
