@@ -14,6 +14,7 @@ INTERVALS = {
     "15min": ("15m", timedelta(minutes=15)),
     "30min": ("30m", timedelta(minutes=30)),
     "1h": ("1h", timedelta(hours=1)),
+    # SiftingIO has no native 4h interval; 4h candles are aggregated from 1h bars.
     "4h": ("1h", timedelta(hours=4)),
     "1day": ("1d", timedelta(days=1)),
 }
@@ -78,10 +79,9 @@ def fetch_candles(symbol: str = "XAU/USD", interval: str = "15min", outputsize: 
 
     venue, provider_symbol = _route_for_symbol(symbol)
     provider_interval, duration = INTERVALS[interval]
-    # SiftingIO does not provide native 4h bars. Fetch hourly bars and\n    # aggregate them into UTC-aligned 4h candles below.\n    aggregation = 4 if interval == "4h" else 1\n    limit = min(max(int(outputsize) * aggregation, 50), 500)
+    aggregation = 4 if interval == "4h" else 1
+    limit = min(max(int(outputsize) * aggregation, 50), 500)
     now = datetime.now(timezone.utc)
-    # The endpoint requires a start bound. Request a wider window to account
-    # for market closures and sparse periods, while limiting returned bars.
     start = now - duration * (limit * 4)
 
     url = f"{BASE_URL}/{venue}/{provider_symbol}/bars"
@@ -118,7 +118,19 @@ def fetch_candles(symbol: str = "XAU/USD", interval: str = "15min", outputsize: 
     frame = _bars_to_frame(payload)
     frame = frame.sort_values("datetime").drop_duplicates("datetime").reset_index(drop=True)
 
-    # Provider timestamps mark candle opens. Build 4h bars from completed hourly bars.\n    if interval == "4h":\n        frame = frame.set_index("datetime").resample("4h", origin="epoch", label="left", closed="left").agg({\n            "open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum"\n        }).dropna(subset=["open", "high", "low", "close"]).reset_index()\n    now_ts = pd.Timestamp.now(tz="UTC")\n    frame = frame.loc[frame["datetime"] + pd.Timedelta(duration) <= now_ts].reset_index(drop=True)\n    if len(frame) < 50:
+    # Provider timestamps mark candle opens. Aggregate H4 from hourly OHLCV.
+    if interval == "4h":
+        frame = frame.set_index("datetime").resample(
+            "4h", origin="epoch", label="left", closed="left"
+        ).agg({
+            "open": "first", "high": "max", "low": "min",
+            "close": "last", "volume": "sum",
+        }).dropna(subset=["open", "high", "low", "close"]).reset_index()
+
+    # Exclude any still-forming candle.
+    now_ts = pd.Timestamp.now(tz="UTC")
+    frame = frame.loc[frame["datetime"] + pd.Timedelta(duration) <= now_ts].reset_index(drop=True)
+    if len(frame) < 50:
         raise MarketDataError(
             f"Only {len(frame)} completed candles received for {symbol} {interval}; at least 50 are required."
         )
