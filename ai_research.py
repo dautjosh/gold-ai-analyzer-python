@@ -10,7 +10,8 @@ def add_ai_commentary(result: dict, symbol: str, timeframe: str, mode: str) -> d
         return {**result,"ai_status":"UNAVAILABLE","ai_commentary":"OpenAI is not configured. Showing deterministic Python research only."}
     try:
         from openai import OpenAI
-        client=OpenAI(api_key=api_key)
+        # Keep optional commentary from holding the dashboard refresh open.
+        client=OpenAI(api_key=api_key, timeout=12.0, max_retries=0)
         facts={"symbol":symbol,"chart_timeframe":timeframe,"mode":mode,
                "decision":result.get("decision"),"selected_strategy":result.get("strategy"),
                "price":result.get("last_price"),"rsi":result.get("rsi"),"atr":result.get("atr"),
