@@ -46,7 +46,7 @@ app.layout = html.Div([
         card([html.Div("LIVE MARKET DATA", className="eyebrow"),
             html.Div([
                 dcc.Dropdown(id="symbol", options=[{"label":"Gold • XAU/USD","value":"XAU/USD"},{"label":"Bitcoin • BTC/USD","value":"BTC/USD"}], value="XAU/USD", clearable=False),
-                dcc.Dropdown(id="timeframe", options=[{"label":v,"value":k} for k,v in [("5min","M5"),("15min","M15"),("30min","M30"),("1h","H1"),("4h","H4"),("1day","D1")]], value="15min", clearable=False),
+                dcc.Dropdown(id="timeframe", options=[{"label":v,"value":k} for k,v in [("1min","M1"),("15min","M15"),("30min","M30"),("1h","H1"),("4h","H4"),("1day","D1")]], value="15min", clearable=False),
                 dcc.Dropdown(id="mode", options=[{"label":"Scalping","value":"SCALP"},{"label":"Swing","value":"SWING"}], value="SCALP", clearable=False),
                 html.Button("Refresh analysis", id="refresh", n_clicks=0)
             ], className="controls"),
@@ -83,7 +83,7 @@ def refresh_market(n, symbol, timeframe, mode):
                 lambda item: fetch_candles(symbol, item[1], 300), items
             ))
         scan_frames = {label: frame for (label, _), frame in zip(items, frames)}
-        scans = {label: read_timeframe(scan_frames[label]) for label, _ in items}
+        scans = {label: read_timeframe(scan_frames[label], label) for label, _ in items}
         selected_label = next(label for label, interval in INTERVALS.items() if interval == timeframe)
         df = scan_frames[selected_label]
         result = build_research(df, scans, mode)
