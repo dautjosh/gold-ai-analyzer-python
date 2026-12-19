@@ -10,7 +10,7 @@ import requests
 
 BASE_URL = "https://api.sifting.io/v1/hist"
 INTERVALS = {
-    "5min": ("5m", timedelta(minutes=5)),
+    "1min": ("1m", timedelta(minutes=1)),
     "15min": ("15m", timedelta(minutes=15)),
     "30min": ("30m", timedelta(minutes=30)),
     "1h": ("1h", timedelta(hours=1)),
