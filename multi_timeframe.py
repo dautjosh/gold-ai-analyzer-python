@@ -1,10 +1,13 @@
-"""Mode-aware multi-timeframe confirmation with an M1 scalp trigger and no M5 dependency."""
+"""Adaptive multi-timeframe confirmation with a filtered M1 trigger.
+
+M1 is a timing signal for scalping only. Swing analysis deliberately ignores it.
+All readings use completed candles.
+"""
 from __future__ import annotations
 
 import numpy as np
 from analysis_engine import add_indicators
 
-# M1 is used only as the precision trigger for scalping. Swing decisions ignore it.
 INTERVALS = {
     "D1": "1day",
     "H4": "4h",
@@ -20,30 +23,59 @@ def read_timeframe(df, label=None):
     if len(x) < 5:
         return "NEUTRAL"
     last = x.iloc[-1]
+
     if label == "M1":
-        # Suppress one-candle noise: require two completed closes on the same
-        # side of EMA20, a matching short EMA slope, and a meaningful candle body.
-        recent = x.iloc[-3:]
+        # Avoid the old three-consecutive-closes rule, which often confirmed
+        # after the move. Accept either a clean continuation or a pullback
+        # reclaim, while retaining ATR/body/range and EMA-slope noise filters.
+        prev = x.iloc[-2]
         atr = float(last.atr) if np.isfinite(last.atr) else 0.0
-        if not atr or not np.isfinite(last.ema20):
+        if not atr or not np.isfinite(last.ema20) or not np.isfinite(prev.ema20):
             return "NEUTRAL"
-        bull = (
-            (recent.close > recent.ema20).all()
-            and last.ema20 > x.ema20.iloc[-3]
+
+        body = abs(float(last.close) - float(last.open))
+        candle_range = float(last.high) - float(last.low)
+        valid_candle = body >= atr * 0.12 and 0 < candle_range <= atr * 2.5
+
+        bull_slope = last.ema20 > x.ema20.iloc[-3]
+        bear_slope = last.ema20 < x.ema20.iloc[-3]
+
+        bull_continuation = (
+            last.close > last.ema20
+            and prev.close > prev.ema20
+            and last.close >= prev.close
             and last.close > last.open
-            and abs(last.close - last.open) >= atr * 0.20
-            and (last.high - last.low) <= atr * 2.2
+            and bull_slope
         )
-        bear = (
-            (recent.close < recent.ema20).all()
-            and last.ema20 < x.ema20.iloc[-3]
+        bear_continuation = (
+            last.close < last.ema20
+            and prev.close < prev.ema20
+            and last.close <= prev.close
             and last.close < last.open
-            and abs(last.close - last.open) >= atr * 0.20
-            and (last.high - last.low) <= atr * 2.2
+            and bear_slope
         )
-        if bull:
+
+        # A completed candle reclaims EMA20 after the previous candle tested
+        # the average. This catches pullback entries without requiring a
+        # three-candle run on one side of the average.
+        bull_reclaim = (
+            prev.low <= prev.ema20 + atr * 0.15
+            and last.close > last.ema20
+            and last.close > prev.close
+            and last.close > last.open
+            and bull_slope
+        )
+        bear_reclaim = (
+            prev.high >= prev.ema20 - atr * 0.15
+            and last.close < last.ema20
+            and last.close < prev.close
+            and last.close < last.open
+            and bear_slope
+        )
+
+        if valid_candle and (bull_continuation or bull_reclaim):
             return "BULLISH"
-        if bear:
+        if valid_candle and (bear_continuation or bear_reclaim):
             return "BEARISH"
         return "NEUTRAL"
 
@@ -74,28 +106,38 @@ def confirm_timeframes(scans: dict, decision: str, mode: str) -> tuple[bool, str
     macro_opposed = sum(v == opposite for v in macro)
 
     if mode == "SCALP":
-        # M1 is a trigger only; higher-timeframe context filters its noise.
-        ok = macro_aligned >= 1 and setup_aligned >= 1 and scans["M1"] == direction
-        if ok:
-            return True, "Scalp confirmation passed: higher-timeframe context, M15/M30 setup and filtered M1 trigger align.", []
+        # One aligned macro reading plus one aligned setup reading is enough;
+        # neutral readings are tolerated, but two opposing macro readings
+        # block a counter-trend scalp. M1 remains the final timing trigger.
+        macro_context = macro_aligned >= 1 and macro_opposed < 2
+        setup_context = setup_aligned >= 1
+        trigger = scans["M1"] == direction
+        if macro_context and setup_context and trigger:
+            return True, "Scalp confirmation passed: macro context, M15/M30 setup and M1 trigger align.", []
+
         missing = []
         if macro_aligned < 1:
-            missing.append("At least one of D1/H4/H1 must support the direction.")
-        if setup_aligned < 1:
-            missing.append("At least one of M30/M15 must support the direction.")
-        if scans["M1"] != direction:
+            missing.append("Waiting for at least one of D1/H4/H1 to support the direction.")
+        if macro_opposed >= 2:
+            missing.append("Two higher timeframes oppose the setup; avoid forcing a counter-trend scalp.")
+        if not setup_context:
+            missing.append("Waiting for M15 or M30 setup context in the trade direction.")
+        if not trigger:
             missing.append(f"Filtered M1 trigger is {scans['M1']}; waiting for {direction}.")
-        return False, "Scalp setup is developing; the filtered M1 trigger is not confirmed.", missing
+        return False, "Scalp setup is developing; the available context or M1 trigger is not yet aligned.", missing
 
-    # Swing confirmation deliberately excludes M1 to avoid micro-timeframe noise.
-    ok = macro_aligned >= 1 and setup_aligned >= 1 and macro_opposed < 2
-    if ok:
-        return True, "Swing confirmation passed: higher-timeframe context and M30/M15 setup align.", []
+    # Swing decisions use D1/H4 as the primary structure, H1 as supporting
+    # context, and M15/M30 for setup timing. M1 is intentionally excluded.
+    primary_aligned = sum(scans[k] == direction for k in ("D1", "H4"))
+    setup_context = setup_aligned >= 1
+    if primary_aligned >= 1 and setup_context and macro_opposed < 2:
+        return True, "Swing confirmation passed: D1/H4 structure, H1 context and M15/M30 setup are sufficiently aligned.", []
+
     missing = []
-    if macro_aligned < 1:
-        missing.append("Waiting for at least one aligned D1/H4/H1 timeframe.")
-    if setup_aligned < 1:
-        missing.append("Waiting for M30 or M15 to confirm the setup direction.")
+    if primary_aligned < 1:
+        missing.append("Waiting for D1 or H4 to support the swing direction.")
+    if not setup_context:
+        missing.append("Waiting for M15 or M30 to confirm the setup direction.")
     if macro_opposed >= 2:
         missing.append("Two or more higher timeframes oppose the proposed direction.")
-    return False, "Swing setup is developing; confirmation is incomplete.", missing
+    return False, "Swing setup is developing; higher-timeframe confirmation is incomplete.", missing
