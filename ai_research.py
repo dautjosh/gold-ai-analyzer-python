@@ -25,6 +25,8 @@ BRAIN_SCHEMA = {
         "market_read": {"type": "string"},
         "strategy_view": {"type": "string", "enum": sorted(STRATEGIES)},
         "strategy_reason": {"type": "string"},
+        "session_assessment": {"type": "string"},
+        "news_assessment": {"type": "string"},
         "evidence_for": {"type": "array", "items": {"type": "string"}},
         "evidence_against": {"type": "array", "items": {"type": "string"}},
         "next_confirmation": {"type": "string"},
@@ -32,7 +34,7 @@ BRAIN_SCHEMA = {
         "confidence_label": {"type": "string", "enum": ["LOW", "MODERATE", "STRONG"]},
     },
     "required": [
-        "market_read", "strategy_view", "strategy_reason", "evidence_for",
+        "market_read", "strategy_view", "strategy_reason", "session_assessment", "news_assessment", "evidence_for",
         "evidence_against", "next_confirmation", "risk_flags", "confidence_label",
     ],
     "additionalProperties": False,
@@ -54,6 +56,8 @@ def _safe_facts(result: dict[str, Any], symbol: str, timeframe: str, mode: str) 
         "market_regime": result.get("market_regime"),
         "timeframe_read": result.get("timeframe_read"),
         "timeframe_scans": result.get("timeframe_scans", {}),
+        "trading_sessions": result.get("session_context", {}),
+        "timely_news": result.get("news_context", {}),
         "confirmed_patterns": result.get("patterns", []),
         "smc_evidence": result.get("smc", {}),
         "fibonacci_context": result.get("fibonacci", {}),
@@ -65,7 +69,7 @@ def _safe_facts(result: dict[str, Any], symbol: str, timeframe: str, mode: str) 
             for key in ("entry_low", "entry_high", "stop_loss", "tp1", "tp2", "tp3")
             if result.get(key) is not None
         },
-        "data_policy": "Only supplied completed-candle evidence is available. No news or macro feed is supplied.",
+        '"data_policy": "Use only the supplied completed-candle session ranges and retrieved news headlines. News timestamps are GDELT seen-times, not guaranteed publisher publication times. No scheduled economic calendar, DXY or real-yield feed is supplied. Never invent future events.",
     }
 
 
