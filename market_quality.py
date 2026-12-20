@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
+from zoneinfo import ZoneInfo
 import numpy as np
 import pandas as pd
 
@@ -22,16 +23,16 @@ GOLD_WEEKEND_GRACE = timedelta(hours=72)
 
 def _gold_market_open(ts: pd.Timestamp) -> bool:
     """Approximate global spot-gold dealing hours in UTC, including daily rollover."""
-    ts = ts.tz_convert("UTC")
-    weekday = ts.weekday()  # Monday=0, Sunday=6
-    minute = ts.hour * 60 + ts.minute
+    local = ts.to_pydatetime().astimezone(ZoneInfo("America/New_York"))
+    weekday = local.weekday()  # Monday=0, Sunday=6
+    minute = local.hour * 60 + local.minute
     if weekday == 5:  # Saturday
         return False
-    if weekday == 6 and minute < 22 * 60:  # Sunday opens around 22:00 UTC
+    if weekday == 6 and minute < 18 * 60:  # Sunday opens around 18:00 New York time
         return False
-    if weekday == 4 and minute >= 21 * 60:  # Friday close around 21:00 UTC
+    if weekday == 4 and minute >= 17 * 60:  # Friday close around 17:00 New York time
         return False
-    if 21 * 60 <= minute < 22 * 60:  # daily maintenance/rollover break
+    if 17 * 60 <= minute < 18 * 60:  # daily maintenance/rollover break
         return False
     return True
 
@@ -108,15 +109,18 @@ def assess_candles(frame: pd.DataFrame, interval: str, now=None, symbol: str = "
     stale=age is None or age > FRESHNESS_LIMITS[interval].total_seconds()
     market_closed=False
     if symbol=="XAU/USD" and candle_close is not None and not _gold_market_open(now):
-        weekday=now.weekday()
-        minute=now.hour*60+now.minute
-        if weekday in (4,5,6) and (weekday==4 or weekday==5 or minute<22*60):
+        local_now=now.to_pydatetime().astimezone(ZoneInfo("America/New_York"))
+        weekday=local_now.weekday()
+        minute=local_now.hour*60+local_now.minute
+        if weekday in (4,5,6) and (weekday in (4,5) or minute<18*60):
             days_since_friday=(weekday-4)%7
-            friday_close=now.normalize()-pd.Timedelta(days=days_since_friday)+pd.Timedelta(hours=21)
+            friday_date=local_now.date()-pd.Timedelta(days=days_since_friday)
+            friday_close=pd.Timestamp(friday_date).tz_localize("America/New_York")+pd.Timedelta(hours=17)
+            friday_close=friday_close.tz_convert("UTC")
             # A weekend pause is expected only if the last candle actually reached Friday's close.
             near_friday_close=abs((friday_close-candle_close).total_seconds()) <= 4*3600
             market_closed=near_friday_close and now-candle_close <= pd.Timedelta(GOLD_WEEKEND_GRACE)
-        elif 21*60 <= minute < 22*60:
+        elif 17*60 <= minute < 18*60:
             # Allow the known daily rollover, but do not mask hours of missing data.
             market_closed=age is not None and age <= FRESHNESS_LIMITS[interval].total_seconds()+3600
     if market_closed:
