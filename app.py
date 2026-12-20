@@ -73,6 +73,9 @@ app.layout = html.Div([
         ], className="two-col"),
         html.Footer(["GOLD AI ANALYZER • PYTHON EDITION", html.Span("Analysis only • No automated trade execution")])
     ], className="container"),
+    # Refresh while the dashboard is open so forward observations accumulate
+    # without requiring the user to press the manual refresh button.
+    dcc.Interval(id="signal-poll", interval=5 * 60 * 1000, n_intervals=0),
     dcc.Store(id="market-store"),
     dcc.Store(id="research-store")
 ], className="app-shell")
@@ -80,10 +83,11 @@ app.layout = html.Div([
 
 @app.callback(
     Output("market-store","data"), Output("feed-status","children"), Output("error-box","children"),
-    Input("refresh","n_clicks"), State("symbol","value"), State("timeframe","value"), State("mode","value"),
+    Input("refresh","n_clicks"), Input("signal-poll","n_intervals"),
+    State("symbol","value"), State("timeframe","value"), State("mode","value"),
     prevent_initial_call=True
 )
-def refresh_market(n, symbol, timeframe, mode):
+def refresh_market(n, poll_count, symbol, timeframe, mode):
     """Load the selected chart first; never wait for unrelated intervals."""
     try:
         selected_label = next(label for label, interval in INTERVALS.items() if interval == timeframe)
