@@ -95,7 +95,7 @@ def refresh_market(n, symbol, timeframe, mode):
         result = build_research(df, scans, mode)
         result["timeframe_scans"] = scans
         result["session_context"] = build_session_context(
-            scan_frames["M15"], result.get("last_price"), result.get("atr")
+            scan_frames["M15"], float(scan_frames["M15"]["close"].iloc[-1]), result.get("atr")
         )
         result["news_context"] = fetch_market_news(symbol)
         result = add_ai_commentary(result, symbol, timeframe, mode)
