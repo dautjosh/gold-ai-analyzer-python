@@ -70,7 +70,7 @@ def _safe_facts(result: dict[str, Any], symbol: str, timeframe: str, mode: str) 
             for key in ("entry_low", "entry_high", "stop_loss", "tp1", "tp2", "tp3")
             if result.get(key) is not None
         },
-        "data_policy": "Use only the supplied completed-candle session ranges and retrieved news headlines. News timestamps are GDELT seen-times, not guaranteed publisher publication times. No scheduled economic calendar, DXY or real-yield feed is supplied. Never invent future events.",
+        "data_policy": "Use only the supplied completed-candle session ranges and retrieved news headlines. News timestamps are GDELT seen-times, not guaranteed publisher publication times. Upcoming USD calendar events are supplied from a third-party weekly feed and may be delayed or unavailable; no DXY or real-yield feed is supplied. Never invent future events.",
     }
 
 
