@@ -14,6 +14,8 @@ from analysis_engine import add_indicators
 from research_engine import build_research
 from multi_timeframe import INTERVALS, read_timeframe
 from ai_research import add_ai_commentary
+from session_engine import build_session_context
+from news_context import fetch_market_news
 
 app = Dash(__name__, title="Gold AI Analyzer • Python", suppress_callback_exceptions=True)
 server = app.server
@@ -62,6 +64,10 @@ app.layout = html.Div([
             card([html.Div("TECHNICAL CONTEXT", className="eyebrow"), html.Div(id="indicators")]),
             card([html.Div("CANDLE PATTERNS", className="eyebrow"), html.Div(id="patterns")])
         ], className="two-col"),
+        html.Div([
+            card([html.Div("TRADING SESSIONS & LIQUIDITY", className="eyebrow"), html.Div(id="session-context")]),
+            card([html.Div("TIMELY MARKET NEWS & USD CALENDAR", className="eyebrow"), html.Div(id="news-context")])
+        ], className="two-col"),
         html.Footer(["GOLD AI ANALYZER • PYTHON EDITION", html.Span("Analysis only • No automated trade execution")])
     ], className="container"),
     dcc.Store(id="market-store")
@@ -87,6 +93,11 @@ def refresh_market(n, symbol, timeframe, mode):
         selected_label = next(label for label, interval in INTERVALS.items() if interval == timeframe)
         df = scan_frames[selected_label]
         result = build_research(df, scans, mode)
+        result["timeframe_scans"] = scans
+        result["session_context"] = build_session_context(
+            scan_frames["M15"], float(scan_frames["M15"]["close"].iloc[-1]), result.get("atr")
+        )
+        result["news_context"] = fetch_market_news(symbol)
         result = add_ai_commentary(result, symbol, timeframe, mode)
         payload = {"candles": df.tail(300).assign(datetime=df.datetime.astype(str)).to_dict("records"),
                    "analysis": result, "symbol": symbol, "timeframe": timeframe, "mode": mode,
@@ -99,6 +110,7 @@ def refresh_market(n, symbol, timeframe, mode):
 @app.callback(
     Output("chart","figure"), Output("metrics","children"), Output("decision-card","children"),
     Output("indicators","children"), Output("patterns","children"),
+    Output("session-context","children"), Output("news-context","children"),
     Input("market-store","data")
 )
 def render_market(data):
@@ -124,20 +136,51 @@ def render_market(data):
     colour = "#40d99a" if decision == "BUY" else "#ff718b" if decision == "SELL" else "#f5c96a"
     details = [html.Div([html.Div("PYTHON RESEARCH ENGINE",className="eyebrow"), html.H2(decision,style={"color":colour}),
         html.P(a.get("reason",""))])]
-    details.append(html.Div([html.Div("AI RESEARCH COMMENTARY",className="eyebrow"),
-        html.P(a.get("ai_commentary","OpenAI commentary has not been requested.")),
+    details.append(html.Div([html.Div("AI RESEARCH BRAIN",className="eyebrow"),
+        html.P(a.get("ai_commentary","OpenAI research has not been requested.")),
         html.P("AI status: " + a.get("ai_status","NOT REQUESTED"),className="muted")],className="ai-note"))
-    if decision in ("BUY","SELL") and "entry_low" in a:
-        details.append(html.Div([
-            metric("ENTRY ZONE",f"{a['entry_low']:.2f} – {a['entry_high']:.2f}"),
-            metric("STOP LOSS",f"{a['stop_loss']:.2f}"),
-            metric("TAKE PROFIT 1",f"{a['tp1']:.2f}"),
-            metric("TAKE PROFIT 2",f"{a['tp2']:.2f}"),
-            metric("TAKE PROFIT 3",f"{a['tp3']:.2f}")
-        ],className="metrics-grid"))
-        details.append(html.P(f"Evidence confidence: {a['confidence']}% • Not a probability of profit.",className="muted"))
+    brain = a.get("brain_research")
+    if brain:
+        brain_items = [
+            html.Li("Strategy assessment: " + brain.get("strategy_view","WAIT_FOR_CONFIRMATION").replace("_"," ")),
+            html.Li("Session reading: " + brain.get("session_assessment","No session assessment supplied.")),
+            html.Li("News reading: " + brain.get("news_assessment","No news assessment supplied.")),
+            html.Li("Economic calendar: " + brain.get("calendar_assessment","No calendar assessment supplied.")),
+            html.Li("Evidence supporting: " + ("; ".join(brain.get("evidence_for",[])) or "None stated")),
+            html.Li("Evidence against: " + ("; ".join(brain.get("evidence_against",[])) or "None stated")),
+            html.Li("Next confirmation: " + brain.get("next_confirmation","Not specified")),
+            html.Li("Risk flags: " + ("; ".join(brain.get("risk_flags",[])) or "None stated")),
+            html.Li("Qualitative research confidence: " + brain.get("confidence_label","LOW") + " (not win probability)")
+        ]
+        details.append(html.Div([html.Div("BRAIN EVIDENCE REVIEW",className="eyebrow"),
+            html.P(brain.get("strategy_reason","")),
+            html.Ul(brain_items)],className="ai-note"))
+    reading = a.get("trade_reading") or {}
+    reading_decision = reading.get("decision", "WAIT")
+    reading_colour = "#40d99a" if reading_decision == "BUY" else "#ff718b" if reading_decision == "SELL" else "#f5c96a"
+    plan = [
+        html.Div("FINAL TRADE READING", className="eyebrow"),
+        html.H2(reading.get("status", "NO CONFIRMED TRADE"), style={"color": reading_colour}),
+        html.P(f"{reading_decision} • {reading.get('mode', data.get('mode', 'SCALP'))}"),
+        html.P(reading.get("reason", a.get("reason", "No confirmed setup."))),
+    ]
+    if reading_decision in ("BUY", "SELL") and reading.get("entry") is not None:
+        plan.extend([
+            html.Div([
+                metric("REFERENCE ENTRY", f"{reading['entry']:.2f}", "Entry-zone midpoint; not a live quote"),
+                metric("ENTRY ZONE", f"{reading['entry_low']:.2f} – {reading['entry_high']:.2f}"),
+                metric("STOP LOSS", f"{reading['stop_loss']:.2f}"),
+                metric("TAKE PROFIT 1", f"{reading['tp1']:.2f}"),
+                metric("TAKE PROFIT 2", f"{reading['tp2']:.2f}"),
+                metric("TAKE PROFIT 3", f"{reading['tp3']:.2f}")
+            ], className="metrics-grid"),
+            html.P(reading.get("instruction", ""), className="muted"),
+            html.P(f"Evidence confidence: {a.get('confidence', 'N/A')}% • Not a probability of profit.", className="muted")
+        ])
     else:
-        details.append(html.P(a.get("reason","No setup confirmed. Entry, stop and targets are withheld until confirmation."),className="muted"))
+        plan.append(html.Ul([html.Li(item) for item in reading.get("next_steps", [])]))
+        plan.append(html.P(reading.get("instruction", "No trade levels are available until confirmation."), className="muted"))
+    details.append(html.Div(plan, className="trade-reading"))
     details.append(html.P("Rule-based analysis • Not independently backtested • No orders are placed.",className="disclaimer"))
     indicators = html.Ul([html.Li(f"EMA 20: {x.ema20.iloc[-1]:.2f}"),html.Li(f"EMA 50: {x.ema50.iloc[-1]:.2f}"),
         html.Li(f"EMA 200: {x.ema200.iloc[-1]:.2f}"),html.Li(f"RSI 14: {a.get('rsi',0):.1f}"),
@@ -147,7 +190,70 @@ def render_market(data):
         html.Li(f"Fibonacci: {(a.get('fibonacci') or {}).get('retracement_status','Unavailable')}"),
         html.Li('Timeframe scan: ' + ', '.join(k + ' ' + v for k,v in data.get('timeframe_scans',{}).items()))])
     patterns = html.Ul([html.Li(f"{p['name']} • {p['direction']} • {p.get('strength','evidence')}") for p in a.get("patterns",[])]) if a.get("patterns") else html.P("No completed-candle pattern met the current recognition rules.",className="muted")
-    return fig, metrics, card(details), indicators, patterns
+    session_data = a.get("session_context") or {}
+    session_cards = []
+    active = session_data.get("active_sessions", [])
+    session_cards.append(html.P(
+        "Active: " + (", ".join(active).replace("_", " ") if active else "No tracked session currently active"),
+        className="muted"
+    ))
+    if session_data.get("overlaps"):
+        session_cards.append(html.P("Overlap: " + ", ".join(session_data["overlaps"]).replace("_", " / "), className="muted"))
+    for name, item in session_data.get("sessions", {}).items():
+        label = name.replace("_", " ")
+        if item.get("status") in ("ACTIVE", "COMPLETE"):
+            session_cards.append(html.Div([
+                html.Strong(f"{label} • {item['status']}"),
+                html.P(f"High {item['high']:.2f} | Low {item['low']:.2f} • {item['bars']} completed M15 bars"),
+                html.P(
+                    f"Previous completed range: H {item['previous_completed']['high']:.2f} / L {item['previous_completed']['low']:.2f}"
+                    if item.get("previous_completed") else "Previous completed range not available.",
+                    className="muted"
+                )
+            ], className="session-row"))
+        else:
+            session_cards.append(html.P(f"{label}: {item.get('reason', 'Range unavailable')}", className="muted"))
+    for interaction in session_data.get("price_interactions", []):
+        session_cards.append(html.P(
+            f"{interaction['session'].replace('_',' ')}: {interaction['state'].replace('_',' ')}",
+            className="muted"
+        ))
+    session_cards.append(html.P(session_data.get("method", session_data.get("reason", "")), className="muted"))
+
+    news_data = a.get("news_context") or {}
+    news_cards = [
+        html.P(f"{news_data.get('provider', 'News feed')} • {news_data.get('window', 'Recent headlines')} • {news_data.get('status', 'UNAVAILABLE')}", className="muted")
+    ]
+    for article in news_data.get("articles", []):
+        news_cards.append(html.Div([
+            html.A(article["title"], href=article["url"], target="_blank", rel="noopener noreferrer"),
+            html.P(f"{article.get('source', 'Source unavailable')} • Seen by GDELT: {article.get('seen_at_utc') or 'Time unavailable'}", className="muted")
+        ], className="news-row"))
+    if not news_data.get("articles"):
+        news_cards.append(html.P(news_data.get("error", "No matching headlines were returned. Do not infer a news catalyst."), className="muted"))
+    news_cards.append(html.P(news_data.get("timestamp_note", ""), className="muted"))
+    calendar = news_data.get("economic_calendar") or {}
+    news_cards.append(html.H4("UPCOMING USD ECONOMIC EVENTS"))
+    news_cards.append(html.P(
+        f"{calendar.get('provider', 'Calendar feed')} • {calendar.get('status', 'UNAVAILABLE')}",
+        className="muted"
+    ))
+    for event in calendar.get("events", []):
+        news_cards.append(html.Div([
+            html.Strong(f"{event['impact'].upper()} • {event['title']}"),
+            html.P(f"{event['time_eat']} • {event['time_utc']}"),
+            html.P(
+                f"Forecast: {event.get('forecast') or '—'} • Previous: {event.get('previous') or '—'}",
+                className="muted"
+            )
+        ], className="news-row"))
+    if not calendar.get("events"):
+        news_cards.append(html.P(
+            calendar.get("error", "No verified upcoming USD medium/high-impact events in the feed window."),
+            className="muted"
+        ))
+    news_cards.append(html.P(calendar.get("note", ""), className="muted"))
+    return fig, metrics, card(details), indicators, patterns, html.Div(session_cards), html.Div(news_cards)
 
 
 @server.get("/health")
