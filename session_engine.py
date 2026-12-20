@@ -11,8 +11,8 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 
 SESSIONS = {
-    "ASIA": {"zone": "UTC", "start": time(0, 0), "end": time(9, 0), "label": "Asia range"},
-    "TOKYO": {"zone": "Asia/Tokyo", "start": time(9, 0), "end": time(15, 0), "label": "Tokyo active session"},
+    "ASIA": {"zone": "UTC", "start": time(0, 0), "end": time(8, 0), "label": "Asia range"},
+    "TOKYO": {"zone": "Asia/Tokyo", "start": time(9, 0), "end": time(18, 0), "label": "Tokyo active session"},
     "LONDON": {"zone": "Europe/London", "start": time(8, 0), "end": time(17, 0), "label": "London session"},
     "NEW_YORK": {"zone": "America/New_York", "start": time(8, 0), "end": time(17, 0), "label": "New York session"},
 }
@@ -77,20 +77,31 @@ def build_session_context(m15: pd.DataFrame, last_price: float | None = None,
     active_names = []
     for name, session in SESSIONS.items():
         local_today = current.tz_convert(ZoneInfo(session["zone"])).date()
-        found = None
+        primary = None
+        previous_complete = None
         incomplete = None
         for offset in range(0, 5):
             day = local_today - timedelta(days=offset)
             candidate = _range_for_day(frame, session, day, current)
-            if candidate and candidate.get("status") in ("ACTIVE", "COMPLETE"):
-                found = candidate
-                break
-            if candidate and candidate.get("status") == "INCOMPLETE" and incomplete is None:
+            if not candidate:
+                continue
+            status = candidate.get("status")
+            if status == "INCOMPLETE" and incomplete is None:
                 incomplete = candidate
-        output[name] = found or incomplete or {
+            elif status in ("ACTIVE", "COMPLETE"):
+                if primary is None:
+                    primary = candidate
+                elif status == "COMPLETE" and previous_complete is None:
+                    previous_complete = candidate
+            if primary is not None and previous_complete is not None:
+                break
+        chosen = primary or incomplete or {
             "status": "UNAVAILABLE",
             "reason": "Not enough M15 history to calculate this session range.",
         }
+        if previous_complete:
+            chosen["previous_completed"] = previous_complete
+        output[name] = chosen
         if found and found["status"] == "ACTIVE":
             active_names.append(name)
 
@@ -98,9 +109,12 @@ def build_session_context(m15: pd.DataFrame, last_price: float | None = None,
     interactions = []
     if last_price is not None:
         for name, item in output.items():
-            if item.get("status") != "COMPLETE":
+            reference = item.get("previous_completed")
+            if reference is None and item.get("status") == "COMPLETE":
+                reference = item
+            if not reference or reference.get("status") != "COMPLETE":
                 continue
-            high, low = item["high"], item["low"]
+            high, low = reference["high"], reference["low"]
             near = max(float(atr or 0) * 0.15, abs(float(last_price)) * 0.00015)
             if last_price > high:
                 state = "ABOVE_PREVIOUS_HIGH"
@@ -127,5 +141,5 @@ def build_session_context(m15: pd.DataFrame, last_price: float | None = None,
         "overlaps": overlaps,
         "sessions": output,
         "price_interactions": interactions,
-        "method": "Ranges use completed M15 OHLC candles only. INCOMPLETE ranges must not be treated as confirmed highs/lows.",
+        "method": "Ranges use completed M15 OHLC candles only. INCOMPLETE ranges must not be treated as confirmed highs/lows. Active sessions are compared with the latest completed session range when available.",
     }
