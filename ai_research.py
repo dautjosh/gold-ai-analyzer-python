@@ -183,7 +183,7 @@ def add_ai_commentary(result: dict, symbol: str, timeframe: str, mode: str) -> d
                     "schema": BRAIN_SCHEMA,
                 }
             },
-            max_output_tokens=700,
+            max_output_tokens=1000,
         )
         raw = (response.output_text or "").strip()
         if not raw:
