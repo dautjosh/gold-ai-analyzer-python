@@ -155,7 +155,7 @@ def add_ai_commentary(result: dict, symbol: str, timeframe: str, mode: str) -> d
         "provided strategy candidates and choose strategy_view only from the supplied candidate "
         "names; if no candidate is supplied, choose WAIT_FOR_CONFIRMATION. Interpret session ranges "
         "only when status is ACTIVE or COMPLETE; never treat INCOMPLETE ranges as confirmed levels. "
-        "Explain current sessions, overlaps and price interaction with previous session highs/lows. "
+        "Explain current sessions, overlaps, and completed-candle sweeps or breakouts around previous session highs/lows. "
         "Review only supplied recent headlines and explain possible gold/USD relevance without "
         "asserting causation. If no headlines exist, say news context is unavailable. Review only "
         "events supplied under economic_calendar; treat them as upcoming only when calendar status "
