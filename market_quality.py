@@ -103,12 +103,22 @@ def assess_candles(frame: pd.DataFrame, interval: str, now=None, symbol: str = "
         warnings.append(f"{gap_count} unexpected time gap(s) during estimated trading hours. No candles were fabricated.")
 
     latest=ordered.datetime.iloc[-1] if not ordered.empty else None
-    age=max(0.0,(now-latest).total_seconds()) if latest is not None else None
+    candle_close = latest + pd.Timedelta(DURATIONS[interval]) if latest is not None else None
+    age=max(0.0,(now-candle_close).total_seconds()) if candle_close is not None else None
     stale=age is None or age > FRESHNESS_LIMITS[interval].total_seconds()
     market_closed=False
-    if symbol=="XAU/USD" and latest is not None and stale:
-        market_closed=(not _gold_market_open(now) and
-                       now-latest <= pd.Timedelta(GOLD_WEEKEND_GRACE))
+    if symbol=="XAU/USD" and candle_close is not None and not _gold_market_open(now):
+        weekday=now.weekday()
+        minute=now.hour*60+now.minute
+        if weekday in (4,5,6) and (weekday==4 or weekday==5 or minute<22*60):
+            days_since_friday=(weekday-4)%7
+            friday_close=now.normalize()-pd.Timedelta(days=days_since_friday)+pd.Timedelta(hours=21)
+            # A weekend pause is expected only if the last candle actually reached Friday's close.
+            near_friday_close=abs((friday_close-candle_close).total_seconds()) <= 4*3600
+            market_closed=near_friday_close and now-candle_close <= pd.Timedelta(GOLD_WEEKEND_GRACE)
+        elif 21*60 <= minute < 22*60:
+            # Allow the known daily rollover, but do not mask hours of missing data.
+            market_closed=age is not None and age <= FRESHNESS_LIMITS[interval].total_seconds()+3600
     if market_closed:
         stale=False
         warnings.append("Gold market is currently in its scheduled weekend or daily closure; the last completed candle is retained.")
