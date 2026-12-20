@@ -1,6 +1,7 @@
 """Adaptive heuristic strategy ranking ported from the TypeScript application."""
 from __future__ import annotations
 import statistics
+import pandas as pd
 from analysis_engine import detect_patterns
 
 
