@@ -25,7 +25,7 @@ SYMBOLS = {
 }
 
 _CACHE: dict[tuple[str, str, int], tuple[float, pd.DataFrame]] = {}
-_CACHE_TTL_SECONDS = 60
+_CACHE_TTL_SECONDS = 90
 
 
 class MarketDataError(RuntimeError):
@@ -141,7 +141,7 @@ def fetch_candles(symbol: str = "XAU/USD", interval: str = "15min", outputsize: 
                 "order": "desc",
                 "limit": limit,
             },
-            timeout=30,
+            timeout=12,
         )
         if not response.ok:
             try:
