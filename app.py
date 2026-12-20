@@ -310,10 +310,14 @@ def render_market(data, research_data=None):
                 metric("STOP LOSS", f"{reading['stop_loss']:.2f}"),
                 metric("TAKE PROFIT 1", f"{reading['tp1']:.2f}"),
                 metric("TAKE PROFIT 2", f"{reading['tp2']:.2f}"),
-                metric("TAKE PROFIT 3", f"{reading['tp3']:.2f}")
+                metric("TAKE PROFIT 3", f"{reading['tp3']:.2f}"),
+                metric("RISK : REWARD TO TP1",
+                    (f"1 : {abs(reading['tp1'] - reading['entry']) / abs(reading['entry'] - reading['stop_loss']):.2f}"
+                     if abs(reading['entry'] - reading['stop_loss']) > 0 else "—"),
+                    "Calculated from entry-zone midpoint")
             ], className="metrics-grid"),
             html.P(reading.get("instruction", ""), className="muted"),
-            html.P(f"Evidence confidence: {a.get('confidence', 'N/A')}% • Not a probability of profit.", className="muted")
+            html.P(f"Evidence confidence: {a.get('confidence', 'N/A')}% • Evidence score, not a probability of profit.", className="muted")
         ])
     else:
         plan.append(html.Ul([html.Li(item) for item in reading.get("next_steps", [])]))
@@ -326,34 +330,83 @@ def render_market(data, research_data=None):
         html.Strong(f"{q_status} • {quality.get('bars', len(df))} candles • {quality.get('gap_count', 0)} gaps"),
         html.P("; ".join(q_notes) if q_notes else "OHLC bounds and freshness checks passed for the selected candle series.", className="muted")], className="ai-note"))
     perf = a.get("forward_performance") or performance_summary(data.get("symbol"))
-    details.append(html.Div([html.Div("FORWARD SIGNAL TRACKING", className="eyebrow"),
-        html.P(f"Signals {perf.get('total_signals',0)} • Open {perf.get('open_signals',0)} • Closed {perf.get('closed_signals',0)} • Wins {perf.get('wins',0)} • Losses {perf.get('losses',0)}"),
-        html.P((f"Observed win rate: {perf['win_rate_pct']}% • simulated candle outcomes, not broker fills." if perf.get("win_rate_pct") is not None else "Not enough closed forward signals to calculate a win rate."), className="muted")], className="ai-note"))
+    perf_summary = [
+        html.Div("FORWARD PERFORMANCE", className="eyebrow"),
+        html.Div([
+            metric("RECORDED SIGNALS", str(perf.get("total_signals", 0))),
+            metric("OPEN / CLOSED", f"{perf.get('open_signals', 0)} / {perf.get('closed_signals', 0)}"),
+            metric("WINS / LOSSES", f"{perf.get('wins', 0)} / {perf.get('losses', 0)}"),
+            metric("OBSERVED WIN RATE", f"{perf['win_rate_pct']}%" if perf.get("win_rate_pct") is not None else "—",
+                   "Only resolved hypothetical outcomes")
+        ], className="metrics-grid"),
+        html.P("Results are simulated from subsequent completed candles, not broker fills or account returns.", className="muted")
+    ]
+    if perf.get("by_strategy"):
+        perf_summary.append(html.H4("BY STRATEGY"))
+        for strategy, stats in perf["by_strategy"].items():
+            perf_summary.append(html.Div([
+                html.Strong(strategy.replace("_", " ")),
+                html.P(f"{stats['closed']} closed • {stats['wins']} wins • {stats['losses']} losses • "
+                       f"{stats['win_rate_pct']}% observed win rate", className="muted")
+            ], className="session-row"))
+    if perf.get("by_timeframe"):
+        perf_summary.append(html.H4("BY TIMEFRAME"))
+        for tf, stats in perf["by_timeframe"].items():
+            perf_summary.append(html.Div([
+                html.Strong(tf),
+                html.P(f"{stats['closed']} closed • {stats['wins']} wins • {stats['losses']} losses • "
+                       f"{stats['win_rate_pct']}% observed win rate", className="muted")
+            ], className="session-row"))
+    perf_summary.append(html.P(perf.get("note", ""), className="muted"))
+    details.append(html.Div(perf_summary, className="ai-note"))
     from urllib.parse import quote
     backtest_url = f"/backtest?symbol={quote(data.get('symbol','XAU/USD'))}&timeframe={quote(data.get('selected_label','M15'))}&mode={quote(data.get('mode','SCALP'))}"
     details.append(html.P([html.A("Open historical backtest report", href=backtest_url, target="_blank")], className="muted"))
-    independent_rows = []
-    for label, reading in data.get("timeframe_analyses", {}).items():
-        side = reading.get("decision", "WAIT")
-        if side in ("BUY", "SELL") and reading.get("entry_low") is not None:
-            summary = (f"Entry {reading['entry_low']:.2f}–{reading['entry_high']:.2f} • "
-                       f"SL {reading['stop_loss']:.2f} • TP1 {reading['tp1']:.2f} / "
-                       f"TP2 {reading['tp2']:.2f} / TP3 {reading['tp3']:.2f}")
+    independent_cards = []
+    timeframe_order = ["M1", "M5", "M15", "M30", "H1", "H4", "D1"]
+    timeframe_analyses = data.get("timeframe_analyses", {})
+    timeframe_errors = data.get("timeframe_errors", {})
+    for label in timeframe_order:
+        scan = timeframe_analyses.get(label)
+        if scan:
+            side = scan.get("decision", "WAIT")
+            side_colour = "#40d99a" if side == "BUY" else "#ff718b" if side == "SELL" else "#f5c96a"
+            levels = []
+            if side in ("BUY", "SELL") and scan.get("entry_low") is not None:
+                entry_mid = (float(scan["entry_low"]) + float(scan["entry_high"])) / 2
+                risk = abs(entry_mid - float(scan["stop_loss"]))
+                rr = abs(float(scan["tp1"]) - entry_mid) / risk if risk else None
+                levels = [
+                    html.P(f"Entry zone  {scan['entry_low']:.2f} – {scan['entry_high']:.2f}"),
+                    html.P(f"Stop loss  {scan['stop_loss']:.2f}   •   TP1  {scan['tp1']:.2f}"),
+                    html.P(f"TP2  {scan['tp2']:.2f}   •   TP3  {scan['tp3']:.2f}   •   R:R  1:{rr:.2f}" if rr is not None else "Risk/reward unavailable")
+                ]
+            else:
+                levels = [html.P(scan.get("reason", "No validated local setup."), className="muted")]
+            independent_cards.append(html.Div([
+                html.Div([html.Strong(label), html.Strong(side, style={"color": side_colour})],
+                         className="timeframe-card-head"),
+                html.P(f"{scan.get('strategy', 'WAIT_FOR_CONFIRMATION').replace('_', ' ')} • "
+                       f"{scan.get('market_regime', 'Regime unavailable')}", className="muted"),
+                *levels,
+                html.P(f"Evidence score {scan.get('confidence', '—')}% • not a win probability", className="muted")
+            ], className="timeframe-card"))
+        elif label in timeframe_errors:
+            independent_cards.append(html.Div([
+                html.Div([html.Strong(label), html.Strong("UNAVAILABLE", className="unavailable")],
+                         className="timeframe-card-head"),
+                html.P(timeframe_errors[label], className="muted")
+            ], className="timeframe-card"))
         else:
-            summary = reading.get("reason", "Insufficient local evidence.")
-        independent_rows.append(html.Div([
-            html.Strong(f"{label} • {side}"),
-            html.P(summary, className="muted")
-        ], className="session-row"))
-    for label, error in data.get("timeframe_errors", {}).items():
-        independent_rows.append(html.Div([
-            html.Strong(f"{label} • DATA UNAVAILABLE"),
-            html.P(error, className="muted")
-        ], className="session-row"))
+            independent_cards.append(html.Div([
+                html.Div([html.Strong(label), html.Strong("LOADING", className="muted")],
+                         className="timeframe-card-head"),
+                html.P("Independent scan has not returned yet.", className="muted")
+            ], className="timeframe-card"))
     details.append(html.Div([
-        html.Div("INDEPENDENT TIMEFRAME SETUPS", className="eyebrow"),
-        html.P("Each timeframe makes its own decision. Other timeframes are context, not permission.", className="muted"),
-        html.Div(independent_rows)
+        html.Div("INDEPENDENT TIMEFRAME RESEARCH", className="eyebrow"),
+        html.P("Every timeframe forms its own BUY / SELL / WAIT decision. Higher and lower timeframes provide context but do not veto a valid local setup.", className="muted"),
+        html.Div(independent_cards, className="timeframe-grid")
     ], className="ai-note"))
     details.append(html.P("Rule-based analysis • Historical backtest available • Simulated results only • No orders are placed.",className="disclaimer"))
     indicators = html.Ul([html.Li(f"EMA 20: {x.ema20.iloc[-1]:.2f}"),html.Li(f"EMA 50: {x.ema50.iloc[-1]:.2f}"),
