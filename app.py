@@ -340,7 +340,7 @@ def render_market(data, research_data=None):
             metric("OBSERVED TARGET RATE", f"{perf['observed_target_rate_pct']}%" if perf.get("observed_target_rate_pct") is not None else "—",
                    "Resolved level touches only")
         ], className="metrics-grid"),
-        html.P(f"Unfilled signals: {perf.get('unfilled_signals', 0)} • Entry touched, still open: {perf.get('entry_touched_open', 0)} • Ambiguous OHLC sequence: {perf.get('ambiguous', 0)}", className="muted")
+        html.P(f"Unfilled signals: {perf.get('unfilled_signals', 0)} • Entry touched, still open: {perf.get('entry_touched_open', 0)} • Ambiguous OHLC sequence: {perf.get('ambiguous', 0)} • Legacy simulated records excluded: {perf.get('legacy_unverified', 0)}", className="muted")
     ]
     if perf.get("by_strategy"):
         perf_summary.append(html.H4("BY STRATEGY"))
