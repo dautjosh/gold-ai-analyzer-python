@@ -66,7 +66,7 @@ app.layout = html.Div([
         ], className="two-col"),
         html.Div([
             card([html.Div("TRADING SESSIONS & LIQUIDITY", className="eyebrow"), html.Div(id="session-context")]),
-            card([html.Div("TIMELY GOLD / USD NEWS", className="eyebrow"), html.Div(id="news-context")])
+            card([html.Div("TIMELY MARKET NEWS & USD CALENDAR", className="eyebrow"), html.Div(id="news-context")])
         ], className="two-col"),
         html.Footer(["GOLD AI ANALYZER • PYTHON EDITION", html.Span("Analysis only • No automated trade execution")])
     ], className="container"),
