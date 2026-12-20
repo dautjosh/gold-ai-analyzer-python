@@ -9,7 +9,7 @@ from datetime import timedelta
 
 
 def test_session_context_uses_completed_candles_and_reports_active_sessions():
-    times = pd.date_range("2026-12-20T00:00:00Z", periods=120, freq="15min")
+    times = pd.date_range("2026-12-19T00:00:00Z", periods=120, freq="15min")
     frame = pd.DataFrame({
         "datetime": times,
         "open": [100.0] * len(times),
