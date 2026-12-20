@@ -101,3 +101,16 @@ def test_btc_weekend_remains_continuously_tradable():
     q=assess_candles(df,"15min",now=pd.Timestamp("2026-12-20T05:00:00Z"),symbol="BTC/USD")
     assert q["status"]=="STALE"
     assert not q["market_closed"]
+
+
+def test_stale_guard_keeps_real_indicator_values_for_display():
+    from research_engine import build_research
+    df=candles(260,start="2026-12-18T00:00:00Z",interval="15min")
+    df.attrs["quality"]={"status":"MARKET_CLOSED","market_closed":True,
+                         "trade_eligible":False,"issues":[],"warnings":["Gold market is closed."],
+                         "bars":len(df),"gap_count":0}
+    result=build_research(df,{}, "SCALP",timeframe_label="M15")
+    assert result["decision"]=="WAIT"
+    assert result["atr"] is not None and result["atr"]>0
+    assert result["rsi"] is not None and 0<=result["rsi"]<=100
+    assert result["ema20"] is not None
