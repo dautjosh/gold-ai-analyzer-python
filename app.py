@@ -145,6 +145,7 @@ def render_market(data):
             html.Li("Strategy assessment: " + brain.get("strategy_view","WAIT_FOR_CONFIRMATION").replace("_"," ")),
             html.Li("Session reading: " + brain.get("session_assessment","No session assessment supplied.")),
             html.Li("News reading: " + brain.get("news_assessment","No news assessment supplied.")),
+            html.Li("Economic calendar: " + brain.get("calendar_assessment","No calendar assessment supplied.")),
             html.Li("Evidence supporting: " + ("; ".join(brain.get("evidence_for",[])) or "None stated")),
             html.Li("Evidence against: " + ("; ".join(brain.get("evidence_against",[])) or "None stated")),
             html.Li("Next confirmation: " + brain.get("next_confirmation","Not specified")),
@@ -230,8 +231,28 @@ def render_market(data):
         ], className="news-row"))
     if not news_data.get("articles"):
         news_cards.append(html.P(news_data.get("error", "No matching headlines were returned. Do not infer a news catalyst."), className="muted"))
-    news_cards.append(html.P(news_data.get("timestamp_note", news_data.get("calendar_note", "")), className="muted"))
-    news_cards.append(html.P(news_data.get("calendar_note", "Scheduled economic calendar is not connected."), className="muted"))
+    news_cards.append(html.P(news_data.get("timestamp_note", ""), className="muted"))
+    calendar = news_data.get("economic_calendar") or {}
+    news_cards.append(html.H4("UPCOMING USD ECONOMIC EVENTS"))
+    news_cards.append(html.P(
+        f"{calendar.get('provider', 'Calendar feed')} • {calendar.get('status', 'UNAVAILABLE')}",
+        className="muted"
+    ))
+    for event in calendar.get("events", []):
+        news_cards.append(html.Div([
+            html.Strong(f"{event['impact'].upper()} • {event['title']}"),
+            html.P(f"{event['time_eat']} • {event['time_utc']}"),
+            html.P(
+                f"Forecast: {event.get('forecast') or '—'} • Previous: {event.get('previous') or '—'}",
+                className="muted"
+            )
+        ], className="news-row"))
+    if not calendar.get("events"):
+        news_cards.append(html.P(
+            calendar.get("error", "No verified upcoming USD medium/high-impact events in the feed window."),
+            className="muted"
+        ))
+    news_cards.append(html.P(calendar.get("note", ""), className="muted"))
     return fig, metrics, card(details), indicators, patterns, html.Div(session_cards), html.Div(news_cards)
 
 
