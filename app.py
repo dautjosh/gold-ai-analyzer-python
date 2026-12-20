@@ -141,17 +141,32 @@ def render_market(data):
         details.append(html.Div([html.Div("BRAIN EVIDENCE REVIEW",className="eyebrow"),
             html.P(brain.get("strategy_reason","")),
             html.Ul(brain_items)],className="ai-note"))
-    if decision in ("BUY","SELL") and "entry_low" in a:
-        details.append(html.Div([
-            metric("ENTRY ZONE",f"{a['entry_low']:.2f} – {a['entry_high']:.2f}"),
-            metric("STOP LOSS",f"{a['stop_loss']:.2f}"),
-            metric("TAKE PROFIT 1",f"{a['tp1']:.2f}"),
-            metric("TAKE PROFIT 2",f"{a['tp2']:.2f}"),
-            metric("TAKE PROFIT 3",f"{a['tp3']:.2f}")
-        ],className="metrics-grid"))
-        details.append(html.P(f"Evidence confidence: {a['confidence']}% • Not a probability of profit.",className="muted"))
+    reading = a.get("trade_reading") or {}
+    reading_decision = reading.get("decision", "WAIT")
+    reading_colour = "#40d99a" if reading_decision == "BUY" else "#ff718b" if reading_decision == "SELL" else "#f5c96a"
+    plan = [
+        html.Div("FINAL TRADE READING", className="eyebrow"),
+        html.H2(reading.get("status", "NO CONFIRMED TRADE"), style={"color": reading_colour}),
+        html.P(f"{reading_decision} • {reading.get('mode', data.get('mode', 'SCALP'))}"),
+        html.P(reading.get("reason", a.get("reason", "No confirmed setup."))),
+    ]
+    if reading_decision in ("BUY", "SELL") and reading.get("entry") is not None:
+        plan.extend([
+            html.Div([
+                metric("REFERENCE ENTRY", f"{reading['entry']:.2f}", "Entry-zone midpoint; not a live quote"),
+                metric("ENTRY ZONE", f"{reading['entry_low']:.2f} – {reading['entry_high']:.2f}"),
+                metric("STOP LOSS", f"{reading['stop_loss']:.2f}"),
+                metric("TAKE PROFIT 1", f"{reading['tp1']:.2f}"),
+                metric("TAKE PROFIT 2", f"{reading['tp2']:.2f}"),
+                metric("TAKE PROFIT 3", f"{reading['tp3']:.2f}")
+            ], className="metrics-grid"),
+            html.P(reading.get("instruction", ""), className="muted"),
+            html.P(f"Evidence confidence: {a.get('confidence', 'N/A')}% • Not a probability of profit.", className="muted")
+        ])
     else:
-        details.append(html.P(a.get("reason","No setup confirmed. Entry, stop and targets are withheld until confirmation."),className="muted"))
+        plan.append(html.Ul([html.Li(item) for item in reading.get("next_steps", [])]))
+        plan.append(html.P(reading.get("instruction", "No trade levels are available until confirmation."), className="muted"))
+    details.append(html.Div(plan, className="trade-reading"))
     details.append(html.P("Rule-based analysis • Not independently backtested • No orders are placed.",className="disclaimer"))
     indicators = html.Ul([html.Li(f"EMA 20: {x.ema20.iloc[-1]:.2f}"),html.Li(f"EMA 50: {x.ema50.iloc[-1]:.2f}"),
         html.Li(f"EMA 200: {x.ema200.iloc[-1]:.2f}"),html.Li(f"RSI 14: {a.get('rsi',0):.1f}"),
