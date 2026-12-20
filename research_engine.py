@@ -18,7 +18,7 @@ def build_research(df, timeframe_scans: dict | None = None, mode: str = "SCALP",
     base_indicators={"rsi":float(last.rsi),"atr":atr,"last_price":float(last.close),"data_quality":quality or {"status":"NOT_ATTACHED","trade_eligible":None}}
     smc=analyze_structure(x,atr); fib=analyze_fibonacci(x,atr); selection=select_strategy(x,atr,smc,fib)
     if selection["selected"]=="WAIT_FOR_CONFIRMATION":
-        return {**base_indicators,"decision":"WAIT","reason":selection["explanation"],"strategy":selection["selected"],"patterns":selection["patterns"],"strategy_candidates":selection["candidates"],"smc":smc,"fibonacci":fib,"source":"RULE_BASED_FALLBACK"}
+        return {**base_indicators,"decision":"WAIT","reason":selection["explanation"],"strategy":selection["selected"],"patterns":selection["patterns"],"strategy_candidates":selection["candidates"],"market_context":selection.get("market_context",{}),"smc":smc,"fibonacci":fib,"source":"RULE_BASED_FALLBACK"}
     patterns=selection["patterns"]
     sweep=smc["liquidity_sweeps"][-1] if smc["liquidity_sweeps"] else None
     bull_pattern=any(p["direction"]=="BULLISH" for p in patterns)
