@@ -43,8 +43,18 @@ def _bars_to_frame(payload: dict) -> pd.DataFrame:
     """Convert SiftingIO's {data:[{t,o,h,l,c,v}]} response to analyzer columns."""
     bars = payload.get("data")
     if not isinstance(bars, list) or not bars:
-        detail = payload.get("message") or payload.get("error") or "No historical bars returned."
-        raise MarketDataError(str(detail))
+        # Preserve provider diagnostics without exposing request headers or credentials.
+        detail = payload.get("message") or payload.get("error") or payload.get("code") or "No historical bars returned."
+        meta = payload.get("meta") if isinstance(payload.get("meta"), dict) else {}
+        context = []
+        if meta.get("symbol"):
+            context.append(f"symbol={meta['symbol']}")
+        if meta.get("interval"):
+            context.append(f"interval={meta['interval']}")
+        if meta.get("as_of"):
+            context.append(f"provider_as_of={meta['as_of']}")
+        suffix = f" ({', '.join(context)})" if context else ""
+        raise MarketDataError(f"SiftingIO returned no historical bars: {detail}{suffix}. This does not by itself prove the market is closed; check M1 access and the requested time window.")
 
     frame = pd.DataFrame(bars).rename(columns={
         "t": "timestamp_ms", "o": "open", "h": "high",
@@ -121,9 +131,13 @@ def fetch_candles(symbol: str = "XAU/USD", interval: str = "15min", outputsize: 
     venue, provider_symbol = _route_for_symbol(symbol)
     provider_interval, duration = INTERVALS[interval]
     aggregation = 4 if interval == "4h" else 1
-    limit = min(max(int(outputsize) * aggregation, 50), 500)
+    # SiftingIO supports up to 2,000 bars per historical-bars page. For M1,
+    # request a wider sample so weekend/session gaps do not leave the analyzer
+    # with too few candles simply because the market is currently closed.
+    limit = min(max(int(outputsize) * aggregation, 50), 2000)
     now = datetime.now(timezone.utc)
-    start = now - duration * (limit * 4)
+    lookback_multiplier = 4 if interval != "1min" else 8
+    start = now - duration * (limit * lookback_multiplier)
 
     url = f"{BASE_URL}/{venue}/{provider_symbol}/bars"
     try:
@@ -146,10 +160,18 @@ def fetch_candles(symbol: str = "XAU/USD", interval: str = "15min", outputsize: 
         if not response.ok:
             try:
                 error_payload = response.json()
-                detail = error_payload.get("message") or error_payload.get("error") or response.reason
+                detail = (error_payload.get("message") or error_payload.get("error")
+                          or error_payload.get("code") or response.reason)
             except ValueError:
                 detail = response.reason
-            raise MarketDataError(f"SiftingIO returned HTTP {response.status_code}: {detail}")
+            status_hint = {
+                401: "Check the SIFTING_API_KEY configured on Render.",
+                403: "The SiftingIO account may not have access to this market or interval.",
+                406: "The provider requires gzip compression; verify the response headers.",
+                429: "The provider rate limit was reached; wait before refreshing.",
+            }.get(response.status_code, "")
+            suffix = f" {status_hint}" if status_hint else ""
+            raise MarketDataError(f"SiftingIO HTTP {response.status_code}: {detail}.{suffix}")
         payload = response.json()
     except requests.RequestException as exc:
         raise MarketDataError(f"Could not reach SiftingIO: {exc}") from exc
