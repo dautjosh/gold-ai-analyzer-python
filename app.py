@@ -9,7 +9,7 @@ import plotly.graph_objects as go
 from dash import Dash, Input, Output, State, dcc, html, no_update
 from flask import jsonify
 
-from market_data import fetch_candles, MarketDataError
+from market_data import fetch_candles, derive_five_minute_candles, MarketDataError
 from analysis_engine import add_indicators
 from research_engine import build_research
 from multi_timeframe import INTERVALS, read_timeframe
@@ -48,7 +48,7 @@ app.layout = html.Div([
         card([html.Div("LIVE MARKET DATA", className="eyebrow"),
             html.Div([
                 dcc.Dropdown(id="symbol", options=[{"label":"Gold • XAU/USD","value":"XAU/USD"},{"label":"Bitcoin • BTC/USD","value":"BTC/USD"}], value="XAU/USD", clearable=False),
-                dcc.Dropdown(id="timeframe", options=[{"label":v,"value":k} for k,v in [("1min","M1"),("15min","M15"),("30min","M30"),("1h","H1"),("4h","H4"),("1day","D1")]], value="15min", clearable=False),
+                dcc.Dropdown(id="timeframe", options=[{"label":v,"value":k} for k,v in [("1min","M1"),("5min","M5"),("15min","M15"),("30min","M30"),("1h","H1"),("4h","H4"),("1day","D1")]], value="15min", clearable=False),
                 dcc.Dropdown(id="mode", options=[{"label":"Scalping","value":"SCALP"},{"label":"Swing","value":"SWING"}], value="SCALP", clearable=False),
                 html.Button("Refresh analysis", id="refresh", n_clicks=0)
             ], className="controls"),
@@ -83,11 +83,12 @@ def refresh_market(n, symbol, timeframe, mode):
     try:
         # Fetch timeframes independently: one unavailable interval must not
         # erase a valid selected chart or the other completed-candle scans.
-        items = list(INTERVALS.items())
+        items = [(label, interval) for label, interval in INTERVALS.items() if label != "M5"]
         def fetch_named(item):
             label, provider_interval = item
             try:
-                return label, fetch_candles(symbol, provider_interval, 300), None
+                requested = 500 if label == "M1" else 300
+                return label, fetch_candles(symbol, provider_interval, requested), None
             except Exception as exc:
                 return label, None, f"{label} ({provider_interval}) data request failed: {exc}"
 
