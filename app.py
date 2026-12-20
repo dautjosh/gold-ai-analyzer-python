@@ -203,7 +203,12 @@ def render_market(data):
         if item.get("status") in ("ACTIVE", "COMPLETE"):
             session_cards.append(html.Div([
                 html.Strong(f"{label} • {item['status']}"),
-                html.P(f"High {item['high']:.2f} | Low {item['low']:.2f} • {item['bars']} completed M15 bars")
+                html.P(f"High {item['high']:.2f} | Low {item['low']:.2f} • {item['bars']} completed M15 bars"),
+                html.P(
+                    f"Previous completed range: H {item['previous_completed']['high']:.2f} / L {item['previous_completed']['low']:.2f}"
+                    if item.get("previous_completed") else "Previous completed range not available.",
+                    className="muted"
+                )
             ], className="session-row"))
         else:
             session_cards.append(html.P(f"{label}: {item.get('reason', 'Range unavailable')}", className="muted"))
