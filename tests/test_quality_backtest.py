@@ -130,7 +130,7 @@ def test_backtest_reports_risk_normalized_strategy_metrics(monkeypatch):
         mid=last+0.1
         return {"decision":"BUY","strategy":"TREND_PULLBACK",
                 "entry_low":mid-0.05,"entry_high":mid+0.05,
-                "stop_loss":mid-0.2,"tp1":mid+0.15}
+                "stop_loss":mid-0.5,"tp1":mid+0.15}
     monkeypatch.setattr(backtest_engine,"build_research",fake_research)
     result=backtest_engine.run_backtest(candles(260),max_signals=4,warmup=220)
     metrics=result["metrics"]
