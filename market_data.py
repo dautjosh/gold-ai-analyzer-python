@@ -70,7 +70,7 @@ def _bars_to_frame(payload: dict) -> pd.DataFrame:
     frame["datetime"] = pd.to_datetime(frame.pop("timestamp_ms"), unit="ms", utc=True, errors="coerce")
     for column in ("open", "high", "low", "close", "volume"):
         if column not in frame:
-            frame[column] = 0
+            frame[column] = float("nan")
         frame[column] = pd.to_numeric(frame[column], errors="coerce")
 
     return frame[["datetime", "open", "high", "low", "close", "volume"]]
@@ -184,6 +184,9 @@ def fetch_candles(symbol: str = "XAU/USD", interval: str = "15min", outputsize: 
 
     frame = _bars_to_frame(payload)
     frame = frame.sort_values("datetime", na_position="last").reset_index(drop=True)
+    raw_quality = assess_candles(frame, "1h" if interval == "4h" else interval)
+    if raw_quality["status"] == "INVALID":
+        raise MarketDataError("Raw provider candles failed integrity checks: " + "; ".join(raw_quality["issues"]))
 
     # Provider timestamps mark candle opens. Aggregate H4 from hourly OHLCV.
     if interval == "4h":
