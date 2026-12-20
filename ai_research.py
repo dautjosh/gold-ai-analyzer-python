@@ -75,7 +75,7 @@ def _safe_facts(result: dict[str, Any], symbol: str, timeframe: str, mode: str) 
 
 
 
-def _attach_trade_reading(result: dict, mode: str) -> dict:
+def attach_trade_reading(result: dict, mode: str) -> dict:
     """Create the final user-facing plan from deterministic, validated engine levels."""
     decision = result.get("decision", "WAIT")
     required = ("entry_low", "entry_high", "stop_loss", "tp1", "tp2", "tp3")
@@ -132,7 +132,7 @@ def add_ai_commentary(result: dict, symbol: str, timeframe: str, mode: str) -> d
     """Attach structured AI research without allowing it to change engine outputs."""
     api_key = os.getenv("OPENAI_API_KEY", "").strip()
     if not api_key:
-        return _attach_trade_reading({
+        return attach_trade_reading({
             **result,
             "ai_status": "UNAVAILABLE",
             "ai_commentary": "OpenAI is not configured. Deterministic Python research remains active.",
@@ -214,7 +214,7 @@ def add_ai_commentary(result: dict, symbol: str, timeframe: str, mode: str) -> d
             f"{brain['market_read']} Strategy assessment: "
             f"{brain['strategy_view'].replace('_', ' ')}. {brain['strategy_reason']}"
         )
-        return _attach_trade_reading({
+        return attach_trade_reading({
             **result,
             "ai_status": "READY",
             "ai_commentary": commentary,
@@ -228,7 +228,7 @@ def add_ai_commentary(result: dict, symbol: str, timeframe: str, mode: str) -> d
             if any(token in message for token in ("insufficient_quota", "billing", "credits"))
             else "UNAVAILABLE"
         )
-        return _attach_trade_reading({
+        return attach_trade_reading({
             **result,
             "ai_status": status,
             "ai_commentary": (
