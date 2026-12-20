@@ -28,6 +28,7 @@ def test_session_context_uses_completed_candles_and_reports_active_sessions():
     assert result["sessions"]["ASIA"]["high"] > result["sessions"]["ASIA"]["low"]
     assert result["sessions"]["ASIA"]["previous_completed"]["status"] == "COMPLETE"
     assert any(item["session"] == "ASIA" for item in result["price_interactions"])
+    assert any(item["state"] == "SWEEP_ABOVE_PREVIOUS_HIGH" for item in result["price_interactions"])
 
 
 def test_session_context_does_not_claim_range_when_history_does_not_cover_open():
