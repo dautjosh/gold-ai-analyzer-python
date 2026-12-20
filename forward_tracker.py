@@ -24,6 +24,11 @@ def _connect():
         columns = {row[1] for row in conn.execute("PRAGMA table_info(signals)")}
         if "entry_touched_at" not in columns:
             conn.execute("ALTER TABLE signals ADD COLUMN entry_touched_at TEXT")
+        # Previous journal rows used assumed entry fills and stop-first OHLC resolution.
+        # Keep them visible for audit, but exclude them from observed-market statistics.
+        conn.execute(
+            "UPDATE signals SET status='LEGACY_UNVERIFIED',outcome='LEGACY_SIMULATED' WHERE status='CLOSED'"
+        )
         yield conn
         conn.commit()
     except Exception:
@@ -149,6 +154,7 @@ def performance_summary(symbol: str | None = None) -> dict:
     targets = sum(row[4] == "TARGET_TOUCHED" for row in rows)
     stops = sum(row[4] == "STOP_TOUCHED" for row in rows)
     ambiguous = sum(row[4] == "AMBIGUOUS" for row in rows)
+    legacy_unverified = sum(row[4] == "LEGACY_UNVERIFIED" for row in rows)
     resolved = targets + stops
     return {
         "total_signals": total,
@@ -157,6 +163,7 @@ def performance_summary(symbol: str | None = None) -> dict:
         "target_touched": targets,
         "stop_touched": stops,
         "ambiguous": ambiguous,
+        "legacy_unverified": legacy_unverified,
         "resolved_signals": resolved,
         "observed_target_rate_pct": round(targets * 100 / resolved, 2) if resolved else None,
         "by_timeframe": _group(rows, 1),
@@ -176,7 +183,7 @@ def _group(rows, index):
         key = row[index]
         bucket = buckets.setdefault(
             key, {"signals": 0, "unfilled": 0, "entry_open": 0, "targets": 0,
-                  "stops": 0, "ambiguous": 0},
+                  "stops": 0, "ambiguous": 0, "legacy_unverified": 0},
         )
         bucket["signals"] += 1
         status = row[4]
@@ -190,6 +197,8 @@ def _group(rows, index):
             bucket["stops"] += 1
         elif status == "AMBIGUOUS":
             bucket["ambiguous"] += 1
+        elif status == "LEGACY_UNVERIFIED":
+            bucket["legacy_unverified"] += 1
     for bucket in buckets.values():
         resolved = bucket["targets"] + bucket["stops"]
         bucket["resolved"] = resolved
