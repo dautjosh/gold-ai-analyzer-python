@@ -81,58 +81,28 @@ app.layout = html.Div([
     prevent_initial_call=True
 )
 def refresh_market(n, symbol, timeframe, mode):
+    """Load the selected chart first; never wait for unrelated intervals."""
     try:
-        # Fetch timeframes independently: one unavailable interval must not
-        # erase a valid selected chart or the other completed-candle scans.
-        items = [(label, interval) for label, interval in INTERVALS.items() if label != "M5"]
-        def fetch_named(item):
-            label, provider_interval = item
-            try:
-                # A larger M1 history keeps enough genuine candles available
-                # across weekends and session gaps; M5 is derived from this same feed.
-                requested = 2000 if label == "M1" else 300
-                return label, fetch_candles(symbol, provider_interval, requested), None
-            except Exception as exc:
-                return label, None, f"{label} ({provider_interval}) data request failed: {exc}"
-
-        with ThreadPoolExecutor(max_workers=min(6, len(items))) as pool:
-            outcomes = list(pool.map(fetch_named, items))
-        scan_frames = {label: frame for label, frame, error in outcomes if frame is not None}
-        timeframe_errors = {label: error for label, frame, error in outcomes if error}
-        if "M1" in scan_frames:
-            try:
-                scan_frames["M5"] = derive_five_minute_candles(scan_frames["M1"], 300)
-            except MarketDataError as exc:
-                timeframe_errors["M5"] = f"M5 internal aggregation failed: {exc}"
-        else:
-            m1_detail = timeframe_errors.get("M1", "M1 provider data was not returned.")
-            timeframe_errors["M5"] = (
-                "M5 internal aggregation unavailable because M1 data is missing. "
-                f"Underlying M1 issue: {m1_detail}"
-            )
         selected_label = next(label for label, interval in INTERVALS.items() if interval == timeframe)
-        if selected_label not in scan_frames:
-            raise MarketDataError(timeframe_errors.get(selected_label, f"{selected_label} data is unavailable."))
-        scans = {label: read_timeframe(scan_frames[label], label) for label in scan_frames}
-        df = scan_frames[selected_label]
-        with ThreadPoolExecutor(max_workers=min(6, len(scan_frames))) as pool:
-            labels = list(scan_frames)
-            analyses = list(pool.map(
-                lambda label: build_research(scan_frames[label], scans, mode, timeframe_label=label),
-                labels,
-            ))
-        timeframe_analyses = dict(zip(labels, analyses))
-        result = timeframe_analyses[selected_label]
-        result["timeframe_scans"] = scans
-        result["timeframe_errors"] = timeframe_errors
-        if "M15" in scan_frames:
-            result["session_context"] = build_session_context(
-                scan_frames["M15"], float(scan_frames["M15"]["close"].iloc[-1]), result.get("atr")
-            )
+        if selected_label == "M5":
+            m1 = fetch_candles(symbol, "1min", 500)
+            df = derive_five_minute_candles(m1, 300)
         else:
-            result["session_context"] = {"status": "UNAVAILABLE", "note": "M15 candles unavailable; session levels are not calculated."}
+            requested = 500 if selected_label == "M1" else 300
+            df = fetch_candles(symbol, timeframe, requested)
+
+        # Only the selected timeframe is calculated in the critical path.
+        selected_scan = read_timeframe(df, selected_label)
+        result = build_research(df, {selected_label: selected_scan}, mode, timeframe_label=selected_label)
+        result["timeframe_scans"] = {selected_label: selected_scan}
+        result["timeframe_errors"] = {}
+        result["session_context"] = {
+            "status": "LOADING",
+            "note": "Session ranges are loading separately from the selected chart.",
+            "sessions": {},
+        }
         result["ai_status"] = "LOADING"
-        result["ai_commentary"] = "Market analysis is ready. AI research is loading separately."
+        result["ai_commentary"] = "Selected-timeframe analysis is ready. Other timeframe research and AI commentary are loading separately."
         result["brain_research"] = None
         result["news_context"] = {
             "status": "LOADING",
@@ -140,17 +110,25 @@ def refresh_market(n, symbol, timeframe, mode):
             "window": "Recent headlines",
             "articles": [],
             "economic_calendar": {"status": "LOADING", "events": []},
-            "note": "Market analysis is ready. News and AI commentary are loading separately.",
+            "note": "News and calendar research are loading separately.",
         }
         result = attach_trade_reading(result, mode)
-        payload = {"candles": df.tail(300).assign(datetime=df.datetime.astype(str)).to_dict("records"),
-                   "analysis": result, "symbol": symbol, "timeframe": timeframe, "mode": mode,
-                   "timeframe_scans": scans, "timeframe_analyses": timeframe_analyses, "timeframe_errors": timeframe_errors,
-                   "updated": datetime.now(timezone.utc).isoformat()}
-        status = "FRESH" if not timeframe_errors else "PARTIAL DATA"
-        warning = "" if not timeframe_errors else "Some timeframes are unavailable: " + "; ".join(timeframe_errors)
-        return payload, f"{status} • {len(df)} completed {selected_label} candles • ANALYSED MODE: {mode} • Updated {datetime.now(timezone.utc).strftime('%H:%M:%S UTC')}", html.Div(warning, className="muted") if warning else ""
-    except (MarketDataError, Exception) as exc:
+        updated = datetime.now(timezone.utc).isoformat()
+        payload = {
+            "candles": df.tail(300).assign(datetime=df.datetime.astype(str)).to_dict("records"),
+            "analysis": result,
+            "symbol": symbol,
+            "timeframe": timeframe,
+            "mode": mode,
+            "selected_label": selected_label,
+            "timeframe_scans": {selected_label: selected_scan},
+            "timeframe_analyses": {selected_label: result},
+            "timeframe_errors": {},
+            "updated": updated,
+        }
+        status = f"SELECTED TIMEFRAME READY • {len(df)} completed {selected_label} candles • OTHER RESEARCH LOADING"
+        return payload, status, ""
+    except Exception as exc:
         return no_update, "DATA UNAVAILABLE", html.Div(str(exc), className="error")
 
 
@@ -160,17 +138,78 @@ def refresh_market(n, symbol, timeframe, mode):
     prevent_initial_call=True,
 )
 def enrich_research(data):
+    """Fetch optional context after the selected chart is already visible."""
     if not data:
         return None
     result = dict(data.get("analysis") or {})
-    result["news_context"] = fetch_market_news(data.get("symbol", "XAU/USD"))
-    result = add_ai_commentary(
-        result,
-        data.get("symbol", "XAU/USD"),
-        data.get("timeframe", "15min"),
-        data.get("mode", "SCALP"),
+    symbol = data.get("symbol", "XAU/USD")
+    mode = data.get("mode", "SCALP")
+    selected_label = data.get("selected_label") or next(
+        (label for label, interval in INTERVALS.items() if interval == data.get("timeframe")),
+        "M15",
     )
-    return {"updated": data.get("updated"), "analysis": result}
+    frames = {}
+    errors = {}
+    remaining = [(label, interval) for label, interval in INTERVALS.items()
+                 if label not in (selected_label, "M5")]
+
+    def fetch_named(item):
+        label, interval = item
+        try:
+            # Keep the optional M1 scan modest. M5 is derived from real M1 bars.
+            return label, fetch_candles(symbol, interval, 500 if label == "M1" else 300), None
+        except Exception as exc:
+            return label, None, f"{label} data unavailable: {exc}"
+
+    with ThreadPoolExecutor(max_workers=min(6, max(1, len(remaining)))) as pool:
+        outcomes = list(pool.map(fetch_named, remaining))
+    frames.update({label: frame for label, frame, error in outcomes if frame is not None})
+    errors.update({label: error for label, frame, error in outcomes if error})
+
+    if selected_label == "M1":
+        # The selected M1 chart is already present; reuse its exact completed candles.
+        selected_frame = pd.DataFrame(data["candles"])
+        selected_frame["datetime"] = pd.to_datetime(selected_frame["datetime"], utc=True)
+        frames["M1"] = selected_frame
+    if "M1" in frames:
+        try:
+            frames["M5"] = derive_five_minute_candles(frames["M1"], 300)
+        except MarketDataError as exc:
+            errors["M5"] = f"M5 aggregation unavailable: {exc}"
+    else:
+        errors["M5"] = "M5 aggregation unavailable because M1 data is missing."
+
+    scans = dict(data.get("timeframe_scans") or {})
+    scans.update({label: read_timeframe(frame, label) for label, frame in frames.items()})
+    analyses = dict(data.get("timeframe_analyses") or {})
+
+    def analyze_named(item):
+        label, frame = item
+        return label, build_research(frame, scans, mode, timeframe_label=label)
+
+    with ThreadPoolExecutor(max_workers=min(6, max(1, len(frames)))) as pool:
+        analyses.update(dict(pool.map(analyze_named, list(frames.items()))))
+
+    if "M15" in frames:
+        session_context = build_session_context(
+            frames["M15"], float(frames["M15"]["close"].iloc[-1]),
+            result.get("atr"),
+        )
+    else:
+        session_context = {"status": "UNAVAILABLE", "note": errors.get("M15", "M15 candles unavailable.")}
+
+    result["timeframe_scans"] = scans
+    result["timeframe_errors"] = errors
+    result["session_context"] = session_context
+    result["news_context"] = fetch_market_news(symbol)
+    result = add_ai_commentary(result, symbol, data.get("timeframe", "15min"), mode)
+    return {
+        "updated": data.get("updated"),
+        "analysis": result,
+        "timeframe_scans": scans,
+        "timeframe_analyses": analyses,
+        "timeframe_errors": errors,
+    }
 
 
 @app.callback(
@@ -198,6 +237,11 @@ def render_market(data, research_data=None):
     a = dict(data["analysis"])
     if research_data and research_data.get("updated") == data.get("updated"):
         a.update(research_data.get("analysis") or {})
+        data = {**data,
+            "timeframe_scans": research_data.get("timeframe_scans", data.get("timeframe_scans", {})),
+            "timeframe_analyses": research_data.get("timeframe_analyses", data.get("timeframe_analyses", {})),
+            "timeframe_errors": research_data.get("timeframe_errors", data.get("timeframe_errors", {})),
+        }
     fig = go.Figure()
     fig.add_trace(go.Candlestick(x=x.datetime, open=x.open, high=x.high, low=x.low, close=x.close, name="Price"))
     for col, name in [("ema20","EMA 20"),("ema50","EMA 50"),("ema200","EMA 200")]:
