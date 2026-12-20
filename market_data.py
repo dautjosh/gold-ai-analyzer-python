@@ -65,9 +65,10 @@ def _bars_to_frame(payload: dict) -> pd.DataFrame:
     return frame[["datetime", "open", "high", "low", "close", "volume"]]
 
 
-def _derive_five_minute(symbol: str, outputsize: int) -> pd.DataFrame:
-    """Build M5 candles only from completed provider M1 candles."""
-    source = fetch_candles(symbol, "1min", 500)
+def derive_five_minute_candles(source: pd.DataFrame, outputsize: int = 300) -> pd.DataFrame:
+    """Aggregate already-fetched, completed M1 candles into independent M5 bars."""
+    if source is None or source.empty:
+        raise MarketDataError("M5 cannot be derived because completed M1 candles are unavailable.")
     frame = source.set_index("datetime").resample(
         "5min", origin="epoch", label="left", closed="left"
     ).agg({
@@ -80,7 +81,12 @@ def _derive_five_minute(symbol: str, outputsize: int) -> pd.DataFrame:
         raise MarketDataError(
             f"Only {len(frame)} completed internally-derived M5 candles are available; at least 50 are required."
         )
-    frame = frame.tail(int(outputsize)).reset_index(drop=True)
+    return frame.tail(int(outputsize)).reset_index(drop=True)
+
+
+def _derive_five_minute(symbol: str, outputsize: int) -> pd.DataFrame:
+    """Build M5 candles only from completed provider M1 candles."""
+    frame = derive_five_minute_candles(fetch_candles(symbol, "1min", 500), outputsize)
     _CACHE[(symbol, "5min", outputsize)] = (time.monotonic(), frame.copy())
     return frame
 
