@@ -12,7 +12,8 @@ This is an independent Python implementation of the Gold AI Analyzer. It lives i
 
 ## Implemented in this first Python build
 - Gold XAU/USD and BTC/USD selector
-- M1, M15, M30, H1, H4 and D1 chart intervals
+- M1, internally-derived M5, M15, M30, H1, H4 and D1 chart intervals
+- Independent analysis and BUY/SELL/WAIT plus entry/SL/TP plans for every available timeframe; cross-timeframe agreement is optional confluence, never a veto
 - Manual refresh only; no background polling
 - Server-side SiftingIO requests and 60-second candle cache
 - EMA 20/50/200, RSI 14 and ATR 14
@@ -43,7 +44,8 @@ This is an independent Python implementation of the Gold AI Analyzer. It lives i
 ## SiftingIO data mapping
 - Gold uses `/v1/hist/commodities/XAUUSD/bars`.
 - Bitcoin uses `/v1/hist/crypto/BTCUSD/bars`.
-- The app maps M1/M15/M30/H1/H4/D1 to SiftingIO's 1m/15m/30m/1h/4h/1d intervals. M1 is a filtered scalping trigger; swing confirmation excludes M1.
+- M1/M15/M30/H1/D1 use provider intervals. M5 is aggregated internally from completed M1 candles; no separate M5 provider request is made. H4 is aggregated from completed H1 bars.
+- Every timeframe runs its own local analysis. M1 and M5 share the same completed-candle continuation/pullback-reclaim structure rules. Other timeframe readings add confluence but do not veto local setups.
 - The API key is sent only in the server-side `X-API-Key` header.
 - Historical bars require gzip; the Python HTTP client requests gzip and transparently decompresses it.
 - SiftingIO's gold volume field is a tick count, while BTC volume is base-asset volume. The analyzer preserves the field but does not treat these as equivalent traded-volume measures.
