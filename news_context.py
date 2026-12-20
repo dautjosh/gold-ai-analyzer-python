@@ -1,7 +1,8 @@
-"""Timely market-news context via GDELT DOC 2.0.
+"""Timely market headlines and upcoming USD economic events.
 
-Headlines are context, not a scheduled economic calendar or verified price catalyst.
-The feed's seendate is labelled as the time GDELT saw the article, not publisher time.
+GDELT headlines and the weekly Forex Factory calendar are contextual feeds, not
+proof of a price catalyst. GDELT seendate is when GDELT saw an article, not
+necessarily the publisher's original publication time.
 """
 from __future__ import annotations
 
