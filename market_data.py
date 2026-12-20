@@ -11,6 +11,7 @@ import requests
 BASE_URL = "https://api.sifting.io/v1/hist"
 INTERVALS = {
     "1min": ("1m", timedelta(minutes=1)),
+    "5min": ("1m", timedelta(minutes=5)),
     "15min": ("15m", timedelta(minutes=15)),
     "30min": ("30m", timedelta(minutes=30)),
     "1h": ("1h", timedelta(hours=1)),
@@ -64,7 +65,33 @@ def _bars_to_frame(payload: dict) -> pd.DataFrame:
     return frame[["datetime", "open", "high", "low", "close", "volume"]]
 
 
+def _derive_five_minute(symbol: str, outputsize: int) -> pd.DataFrame:
+    """Build M5 candles only from completed provider M1 candles."""
+    source = fetch_candles(symbol, "1min", 500)
+    frame = source.set_index("datetime").resample(
+        "5min", origin="epoch", label="left", closed="left"
+    ).agg({
+        "open": "first", "high": "max", "low": "min",
+        "close": "last", "volume": "sum",
+    }).dropna(subset=["open", "high", "low", "close"]).reset_index()
+    now_ts = pd.Timestamp.now(tz="UTC")
+    frame = frame.loc[frame["datetime"] + pd.Timedelta(minutes=5) <= now_ts].reset_index(drop=True)
+    if len(frame) < 50:
+        raise MarketDataError(
+            f"Only {len(frame)} completed internally-derived M5 candles are available; at least 50 are required."
+        )
+    frame = frame.tail(int(outputsize)).reset_index(drop=True)
+    _CACHE[(symbol, "5min", outputsize)] = (time.monotonic(), frame.copy())
+    return frame
+
+
 def fetch_candles(symbol: str = "XAU/USD", interval: str = "15min", outputsize: int = 300) -> pd.DataFrame:
+    if interval == "5min":
+        cache_key = (symbol, interval, outputsize)
+        cached = _CACHE.get(cache_key)
+        if cached and time.monotonic() - cached[0] < _CACHE_TTL_SECONDS:
+            return cached[1].copy()
+        return _derive_five_minute(symbol, outputsize)
     cache_key = (symbol, interval, outputsize)
     cached = _CACHE.get(cache_key)
     if cached and time.monotonic() - cached[0] < _CACHE_TTL_SECONDS:
