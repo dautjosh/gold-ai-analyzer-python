@@ -21,6 +21,7 @@ RELEVANCE = {
     "us dollar": 3, "inflation": 3, "cpi": 3, "pce": 3, "payroll": 3,
     "nfp": 3, "treasury yields": 3, "interest rates": 2, "central bank": 2,
     "powell": 3, "fomc": 4, "ecb": 1, "geopolitical": 2, "sanctions": 2,
+    "bitcoin": 4, "btc": 4, "cryptocurrency": 3, "crypto": 2, "spot etf": 3, "sec": 2,
 }
 
 
