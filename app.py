@@ -87,6 +87,7 @@ def refresh_market(n, symbol, timeframe, mode):
         selected_label = next(label for label, interval in INTERVALS.items() if interval == timeframe)
         df = scan_frames[selected_label]
         result = build_research(df, scans, mode)
+        result["timeframe_scans"] = scans
         result = add_ai_commentary(result, symbol, timeframe, mode)
         payload = {"candles": df.tail(300).assign(datetime=df.datetime.astype(str)).to_dict("records"),
                    "analysis": result, "symbol": symbol, "timeframe": timeframe, "mode": mode,
@@ -124,9 +125,22 @@ def render_market(data):
     colour = "#40d99a" if decision == "BUY" else "#ff718b" if decision == "SELL" else "#f5c96a"
     details = [html.Div([html.Div("PYTHON RESEARCH ENGINE",className="eyebrow"), html.H2(decision,style={"color":colour}),
         html.P(a.get("reason",""))])]
-    details.append(html.Div([html.Div("AI RESEARCH COMMENTARY",className="eyebrow"),
-        html.P(a.get("ai_commentary","OpenAI commentary has not been requested.")),
+    details.append(html.Div([html.Div("AI RESEARCH BRAIN",className="eyebrow"),
+        html.P(a.get("ai_commentary","OpenAI research has not been requested.")),
         html.P("AI status: " + a.get("ai_status","NOT REQUESTED"),className="muted")],className="ai-note"))
+    brain = a.get("brain_research")
+    if brain:
+        brain_items = [
+            html.Li("Strategy assessment: " + brain.get("strategy_view","WAIT_FOR_CONFIRMATION").replace("_"," ")),
+            html.Li("Evidence supporting: " + ("; ".join(brain.get("evidence_for",[])) or "None stated")),
+            html.Li("Evidence against: " + ("; ".join(brain.get("evidence_against",[])) or "None stated")),
+            html.Li("Next confirmation: " + brain.get("next_confirmation","Not specified")),
+            html.Li("Risk flags: " + ("; ".join(brain.get("risk_flags",[])) or "None stated")),
+            html.Li("Qualitative research confidence: " + brain.get("confidence_label","LOW") + " (not win probability)")
+        ]
+        details.append(html.Div([html.Div("BRAIN EVIDENCE REVIEW",className="eyebrow"),
+            html.P(brain.get("strategy_reason","")),
+            html.Ul(brain_items)],className="ai-note"))
     if decision in ("BUY","SELL") and "entry_low" in a:
         details.append(html.Div([
             metric("ENTRY ZONE",f"{a['entry_low']:.2f} – {a['entry_high']:.2f}"),
