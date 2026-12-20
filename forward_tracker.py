@@ -27,7 +27,14 @@ def _connect():
         # Previous journal rows used assumed entry fills and stop-first OHLC resolution.
         # Keep them visible for audit, but exclude them from observed-market statistics.
         conn.execute(
-            "UPDATE signals SET status='LEGACY_UNVERIFIED',outcome='LEGACY_SIMULATED' WHERE status='CLOSED'"
+            """UPDATE signals
+               SET status='LEGACY_UNVERIFIED',
+                   outcome=CASE
+                       WHEN UPPER(status) IN ('WIN','LOSS')
+                           THEN 'LEGACY_SIMULATED_' || UPPER(status)
+                       ELSE 'LEGACY_SIMULATED'
+                   END
+               WHERE UPPER(status) IN ('CLOSED','WIN','LOSS')"""
         )
         yield conn
         conn.commit()
