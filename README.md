@@ -21,13 +21,13 @@ This is an independent Python implementation of the Gold AI Analyzer. It lives i
 - SMC research: swing structure, BOS/CHoCH context, fair-value gaps, order-block candidates and liquidity sweeps
 - Fibonacci confirmed-swing retracement context
 - Adaptive strategy candidate ranking
-- Fresh six-timeframe directional confirmation for scalp and swing modes
+- Independent per-timeframe strategy decisions; cross-timeframe alignment is reported as context only
 - Trading-session context: Asia range (00:00–08:00 UTC), Tokyo (09:00–18:00 JST), London (08:00–17:00 local) and New York (08:00–17:00 local), with daylight-saving-aware London/New York times
 - Completed-M15 session highs/lows, active-session state, London/New York overlap and price interaction with previous session boundaries
 - Recent gold/USD or BTC/macro headlines from GDELT DOC 2.0, cached for 15 minutes with source links and GDELT-seen timestamps
 - Upcoming USD medium/high-impact economic-calendar events from the Forex Factory weekly JSON feed, cached for 10 minutes and shown in UTC and East Africa Time
-- Entry zone, stop loss and three targets only when minimum evidence and timeframe confirmation pass
-- WAIT with no levels when evidence or timeframe data is incomplete
+- Each timeframe calculates its own entry zone, stop loss and three targets only when its local evidence and trigger rules pass
+- WAIT with no levels when local evidence is incomplete; missing data on one timeframe does not disable the others
 - Responsive dark mobile-first dashboard
 - Analysis only; no broker connection or order execution
 
@@ -63,7 +63,7 @@ This is an independent Python implementation of the Gold AI Analyzer. It lives i
 The included `render.yaml` describes this configuration. This Python repository deploys independently. It has no connection to the TypeScript Vercel project.
 
 ## Provider usage
-A manual refresh obtains six timeframe series for the selected instrument. A short in-process cache prevents duplicate calls within 60 seconds. This is designed for manual research, not continuous polling. Avoid repeated refresh taps. Check the SiftingIO dashboard for your actual market access and current request allowance.
+A manual refresh obtains the five provider series needed for the selected instrument; M5 is aggregated from the M1 series locally. A short in-process cache prevents duplicate calls within 60 seconds. This is designed for manual research, not continuous polling. Avoid repeated refresh taps. Check the SiftingIO dashboard for your actual market access and current request allowance.
 
 ## AI research brain safeguards
 - Uses the OpenAI Responses API with a strict JSON schema.
