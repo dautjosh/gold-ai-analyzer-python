@@ -69,7 +69,7 @@ def _safe_facts(result: dict[str, Any], symbol: str, timeframe: str, mode: str) 
             for key in ("entry_low", "entry_high", "stop_loss", "tp1", "tp2", "tp3")
             if result.get(key) is not None
         },
-        '"data_policy": "Use only the supplied completed-candle session ranges and retrieved news headlines. News timestamps are GDELT seen-times, not guaranteed publisher publication times. No scheduled economic calendar, DXY or real-yield feed is supplied. Never invent future events.",
+        "data_policy": "Use only the supplied completed-candle session ranges and retrieved news headlines. News timestamps are GDELT seen-times, not guaranteed publisher publication times. No scheduled economic calendar, DXY or real-yield feed is supplied. Never invent future events.",
     }
 
 
@@ -152,7 +152,12 @@ def add_ai_commentary(result: dict, symbol: str, timeframe: str, mode: str) -> d
         "You are the evidence-led research brain for a gold and Bitcoin market-analysis app. "
         "Analyze only the JSON facts supplied, which come from completed candles. Compare the "
         "provided strategy candidates and choose strategy_view only from the supplied candidate "
-        "names; if no candidate is supplied, choose WAIT_FOR_CONFIRMATION. Never invent or infer "
+        "names; if no candidate is supplied, choose WAIT_FOR_CONFIRMATION. Interpret session ranges "
+        "only when status is ACTIVE or COMPLETE; never treat INCOMPLETE ranges as confirmed levels. "
+        "Explain current sessions, overlaps and price interaction with previous session highs/lows. "
+        "Review only supplied recent headlines and explain possible gold/USD relevance without "
+        "asserting causation. If no headlines exist, say news context is unavailable. This is not "
+        "an economic calendar: never invent future release times or upcoming events. Never invent "
         "missing prices, indicators, candle patterns, SMC events, timeframe readings, news, DXY, "
         "or yields. Do not claim a backtest or profitability. Explain conflicts and uncertainty. "
         "The deterministic_decision and projected_levels are read-only facts: do not approve, "
