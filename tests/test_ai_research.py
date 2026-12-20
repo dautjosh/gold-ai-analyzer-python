@@ -140,3 +140,25 @@ def test_wait_trade_reading_never_displays_trade_levels(monkeypatch):
     assert reading["stop_loss"] is None
     assert reading["tp1"] is None
     assert reading["next_steps"] == ["Wait for M1 trigger."]
+
+
+
+def test_trade_reading_can_be_built_without_calling_openai(monkeypatch):
+    from ai_research import attach_trade_reading
+
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    result = attach_trade_reading({
+        "decision": "SELL",
+        "reason": "Local completed-candle setup confirmed.",
+        "entry_low": 2650.0,
+        "entry_high": 2652.0,
+        "stop_loss": 2658.0,
+        "tp1": 2644.0,
+        "tp2": 2640.0,
+        "tp3": 2635.0,
+    }, "SCALP")
+
+    assert result["trade_reading"]["decision"] == "SELL"
+    assert result["trade_reading"]["entry"] == 2651.0
+    assert result["trade_reading"]["stop_loss"] == 2658.0
+    assert result["trade_reading"]["tp3"] == 2635.0
