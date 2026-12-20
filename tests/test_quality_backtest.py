@@ -114,3 +114,10 @@ def test_stale_guard_keeps_real_indicator_values_for_display():
     assert result["atr"] is not None and result["atr"]>0
     assert result["rsi"] is not None and 0<=result["rsi"]<=100
     assert result["ema20"] is not None
+
+
+def test_gold_weekend_is_not_assumed_if_friday_data_ended_early():
+    df=candles(20,start="2026-12-18T00:00:00Z",interval="15min")
+    q=assess_candles(df,"15min",now=pd.Timestamp("2026-12-20T05:00:00Z"),symbol="XAU/USD")
+    assert q["status"]=="STALE"
+    assert not q["market_closed"]
