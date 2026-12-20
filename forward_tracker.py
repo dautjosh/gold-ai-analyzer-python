@@ -1,19 +1,28 @@
 """Small SQLite forward-outcome journal; records research signals, never broker orders."""
 from __future__ import annotations
 import os, sqlite3
+from contextlib import contextmanager
 import pandas as pd
 from datetime import datetime, timezone
 
 DB_PATH=os.getenv("FORWARD_JOURNAL_PATH","/tmp/gold_ai_forward_journal.sqlite3")
 
+@contextmanager
 def _connect():
     conn=sqlite3.connect(DB_PATH,timeout=5)
-    conn.execute("""CREATE TABLE IF NOT EXISTS signals (
-        signal_id TEXT PRIMARY KEY, symbol TEXT, timeframe TEXT, candle_time TEXT,
-        side TEXT, strategy TEXT, entry_low REAL, entry_high REAL, stop REAL, target REAL,
-        status TEXT, outcome TEXT, exit_price REAL, recorded_at TEXT, resolved_at TEXT
-    )""")
-    return conn
+    try:
+        conn.execute("""CREATE TABLE IF NOT EXISTS signals (
+            signal_id TEXT PRIMARY KEY, symbol TEXT, timeframe TEXT, candle_time TEXT,
+            side TEXT, strategy TEXT, entry_low REAL, entry_high REAL, stop REAL, target REAL,
+            status TEXT, outcome TEXT, exit_price REAL, recorded_at TEXT, resolved_at TEXT
+        )""")
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 def record_signal(symbol: str, timeframe: str, candle_time: str, result: dict) -> bool:
     if result.get("decision") not in ("BUY","SELL") or any(result.get(k) is None for k in ("entry_low","entry_high","stop_loss","tp1")):
