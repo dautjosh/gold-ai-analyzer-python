@@ -3,7 +3,9 @@ from datetime import datetime, timezone
 import pandas as pd
 
 from session_engine import build_session_context
-from news_context import _score, _seen_at
+from news_context import _score, _seen_at, fetch_us_economic_calendar
+import news_context
+from datetime import timedelta
 
 
 def test_session_context_uses_completed_candles_and_reports_active_sessions():
@@ -49,3 +51,31 @@ def test_bitcoin_news_relevance_terms_are_recognized():
     score, topics = _score("Bitcoin spot ETF sees new inflows")
     assert score >= 7
     assert "bitcoin" in topics
+
+
+
+def test_economic_calendar_filters_to_upcoming_usd_medium_and_high_impact(monkeypatch):
+    future = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat()
+    stale = (datetime.now(timezone.utc) - timedelta(days=2)).isoformat()
+    payload = [
+        {"title": "US CPI", "country": "USD", "impact": "High", "date": future, "forecast": "0.2%", "previous": "0.3%"},
+        {"title": "US low impact", "country": "USD", "impact": "Low", "date": future},
+        {"title": "Euro CPI", "country": "EUR", "impact": "High", "date": future},
+        {"title": "Old US payrolls", "country": "USD", "impact": "High", "date": stale},
+    ]
+
+    class Response:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return payload
+
+    monkeypatch.setattr(news_context.requests, "get", lambda *args, **kwargs: Response())
+    monkeypatch.setattr(news_context, "_CALENDAR_CACHE", None)
+    result = fetch_us_economic_calendar()
+    assert result["status"] == "READY"
+    assert len(result["events"]) == 1
+    assert result["events"][0]["title"] == "US CPI"
+    assert result["events"][0]["impact"] == "High"
+    assert result["events"][0]["time_eat"].endswith("EAT")
