@@ -21,7 +21,7 @@ This is an independent Python implementation of the Gold AI Analyzer. It lives i
 - Fibonacci confirmed-swing retracement context
 - Adaptive strategy candidate ranking
 - Fresh six-timeframe directional confirmation for scalp and swing modes
-- Trading-session context: Asia range (00:00–09:00 UTC), Tokyo (09:00–15:00 JST), London (08:00–17:00 local) and New York (08:00–17:00 local), with daylight-saving-aware London/New York times
+- Trading-session context: Asia range (00:00–08:00 UTC), Tokyo (09:00–18:00 JST), London (08:00–17:00 local) and New York (08:00–17:00 local), with daylight-saving-aware London/New York times
 - Completed-M15 session highs/lows, active-session state, London/New York overlap and price interaction with previous session boundaries
 - Recent gold/USD or BTC/macro headlines from GDELT DOC 2.0, cached for 15 minutes with source links and GDELT-seen timestamps
 - Entry zone, stop loss and three targets only when minimum evidence and timeframe confirmation pass
