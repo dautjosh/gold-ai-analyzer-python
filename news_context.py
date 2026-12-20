@@ -52,7 +52,10 @@ def fetch_market_news(symbol: str = "XAU/USD") -> dict:
         response = requests.get(
             ENDPOINT,
             params={
-                "query": QUERY,
+                "query": (
+                    QUERY if symbol == "XAU/USD" else
+                    '(bitcoin OR BTC OR cryptocurrency OR crypto OR "spot ETF" OR "SEC" OR "Federal Reserve" OR Fed OR inflation OR CPI OR "interest rates")'
+                ),
                 "mode": "ArtList",
                 "format": "json",
                 "maxrecords": 25,
