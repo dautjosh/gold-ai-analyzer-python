@@ -4,10 +4,9 @@ from analysis_engine import add_indicators
 from structure_engine import analyze_structure
 from fibonacci_engine import analyze_fibonacci
 from strategy_engine import select_strategy
-from multi_timeframe import confirm_timeframes
 
 
-def build_research(df, timeframe_scans: dict, mode: str) -> dict:
+def build_research(df, timeframe_scans: dict | None = None, mode: str = "SCALP", timeframe_label: str | None = None) -> dict:
     x=add_indicators(df); last=x.iloc[-1]; atr=float(last.atr)
     if not atr or atr<=0:
         return {"decision":"WAIT","reason":"ATR is unavailable; no levels can be calculated.","strategy":"WAIT_FOR_CONFIRMATION","source":"RULE_BASED_FALLBACK"}
@@ -31,9 +30,19 @@ def build_research(df, timeframe_scans: dict, mode: str) -> dict:
     base={**base_indicators,"decision":decision,"strategy":selection["selected"],"patterns":patterns,"strategy_candidates":selection["candidates"],"smc":smc,"fibonacci":fib,"source":"RULE_BASED_FALLBACK"}
     if decision=="WAIT":
         return {**base,"reason":"Strategy candidate exists, but independent directional evidence is mixed or too weak. Wait for confirmation."}
-    confirmed,mtf_reason,missing=confirm_timeframes(timeframe_scans,decision,mode)
-    if not confirmed:
-        return {**base,"decision":"WAIT","reason":mtf_reason,"timeframe_read":"Multi-timeframe confirmation incomplete.","missing_confirmations":missing}
+    # Each timeframe is analysed on its own completed-candle series.
+    # Other timeframes contribute optional confluence only; they never veto
+    # an otherwise valid local setup or become a mandatory data dependency.
+    timeframe_scans = timeframe_scans or {}
+    wanted = "BULLISH" if decision == "BUY" else "BEARISH"
+    aligned = [name for name, value in timeframe_scans.items() if value == wanted]
+    opposed = [name for name, value in timeframe_scans.items()
+               if value == ("BEARISH" if decision == "BUY" else "BULLISH")]
+    local_label = timeframe_label or "Selected timeframe"
+    confluence_note = (
+        f"{local_label} setup stands independently. "
+        f"Optional confluence: {len(aligned)} aligned / {len(opposed)} opposing timeframe readings."
+    )
     direction=1 if decision=="BUY" else -1
     current=float(last.close); mid=current-direction*atr*.2; risk=atr*1.5
     supporting=[]
@@ -42,12 +51,13 @@ def build_research(df, timeframe_scans: dict, mode: str) -> dict:
     if (decision=="BUY" and bull_sweep) or (decision=="SELL" and bear_sweep): supporting.append("Liquidity sweep")
     if (decision=="BUY" and bull_trend) or (decision=="SELL" and bear_trend): supporting.append("Market structure")
     if (decision=="BUY" and bull_fib) or (decision=="SELL" and bear_fib): supporting.append("Fibonacci retracement context")
-    supporting.append("Multi-timeframe confirmation")
+    supporting.append("Independent completed-candle setup")
     if len(supporting)<2:
         return {**base,"decision":"WAIT","reason":"Fewer than two independent supporting observations remain."}
     return {**base,"confidence":min(65,35+7*len(supporting)),"entry_low":round(mid-atr*.08,2),"entry_high":round(mid+atr*.08,2),
         "stop_loss":round(mid-direction*risk,2),"tp1":round(mid+direction*risk*1.5,2),
         "tp2":round(mid+direction*risk*2.25,2),"tp3":round(mid+direction*risk*3,2),
-        "market_regime":smc["trend"],"timeframe_read":mtf_reason,"confirmations":supporting,
+        "market_regime":smc["trend"],"timeframe_read":confluence_note,"confirmations":supporting,
+        "timeframe_confluence":{"aligned":aligned,"opposed":opposed},
         "reason":"Deterministic research from completed candles. Entry is a projected pullback zone, not a live executable quote.",
         "missing_confirmations":[],"risk_note":"Evidence confidence is not probability of profit. Not independently backtested. No orders are placed."}
