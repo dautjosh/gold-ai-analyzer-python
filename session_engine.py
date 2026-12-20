@@ -78,13 +78,16 @@ def build_session_context(m15: pd.DataFrame, last_price: float | None = None,
     for name, session in SESSIONS.items():
         local_today = current.tz_convert(ZoneInfo(session["zone"])).date()
         found = None
+        incomplete = None
         for offset in range(0, 5):
             day = local_today - timedelta(days=offset)
             candidate = _range_for_day(frame, session, day, current)
             if candidate and candidate.get("status") in ("ACTIVE", "COMPLETE"):
                 found = candidate
                 break
-        output[name] = found or {
+            if candidate and candidate.get("status") == "INCOMPLETE" and incomplete is None:
+                incomplete = candidate
+        output[name] = found or incomplete or {
             "status": "UNAVAILABLE",
             "reason": "Not enough M15 history to calculate this session range.",
         }
