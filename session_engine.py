@@ -105,7 +105,7 @@ def build_session_context(m15: pd.DataFrame, last_price: float | None = None,
         if previous_complete:
             chosen["previous_completed"] = previous_complete
         output[name] = chosen
-        if found and found["status"] == "ACTIVE":
+        if chosen.get("status") == "ACTIVE":
             active_names.append(name)
 
     # Compare live price to the most recent completed session boundaries.
