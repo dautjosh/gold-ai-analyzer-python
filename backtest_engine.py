@@ -60,12 +60,26 @@ def run_backtest(frame: pd.DataFrame, timeframe_label: str = "M15", mode: str = 
     peak=equity=0.0; max_dd=0.0
     for trade in closed:
         equity+=trade["pnl"]; peak=max(peak,equity); max_dd=max(max_dd,peak-equity)
+    def grouped_stats(key):
+        grouped={}
+        for trade in closed:
+            name=trade.get(key) or "UNCLASSIFIED"
+            bucket=grouped.setdefault(name,{"closed":0,"wins":0,"losses":0,"net_pnl_price_units":0.0})
+            bucket["closed"]+=1
+            bucket["wins"]+=trade["pnl"]>0
+            bucket["losses"]+=trade["pnl"]<=0
+            bucket["net_pnl_price_units"]+=trade["pnl"]
+        for bucket in grouped.values():
+            bucket["win_rate_pct"]=round(100*bucket["wins"]/bucket["closed"],2) if bucket["closed"] else None
+            bucket["net_pnl_price_units"]=round(bucket["net_pnl_price_units"],6)
+        return grouped
     metrics={"trades":len(trades),"closed_trades":len(closed),"wins":len(wins),"losses":len(losses),
              "win_rate_pct":round(100*len(wins)/len(closed),2) if closed else None,
              "net_pnl_price_units":round(net,6),
              "profit_factor":round(gross_win/gross_loss,3) if gross_loss else (None if not gross_win else "INF"),
              "max_drawdown_price_units":round(max_dd,6),
-             "average_r":round(sum(t["r_multiple"] or 0 for t in closed)/len(closed),3) if closed else None}
+             "average_r":round(sum(t["r_multiple"] or 0 for t in closed)/len(closed),3) if closed else None,
+             "by_strategy":grouped_stats("strategy"),"by_side":grouped_stats("side")}
     return {"status":"READY" if closed else "NO_CLOSED_TRADES","trades":trades,"metrics":metrics,
             "method":"Next-bar-open fills; completed-candle-only signals; stop-first when stop and target occur in the same bar.",
             "limitations":"Heuristic strategy, no spread/slippage model unless cost_bps is supplied, no guarantee of future results. Open trades excluded from win-rate metrics."}
