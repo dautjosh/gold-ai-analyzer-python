@@ -27,6 +27,7 @@ BRAIN_SCHEMA = {
         "strategy_reason": {"type": "string"},
         "session_assessment": {"type": "string"},
         "news_assessment": {"type": "string"},
+        "calendar_assessment": {"type": "string"},
         "evidence_for": {"type": "array", "items": {"type": "string"}},
         "evidence_against": {"type": "array", "items": {"type": "string"}},
         "next_confirmation": {"type": "string"},
@@ -34,7 +35,7 @@ BRAIN_SCHEMA = {
         "confidence_label": {"type": "string", "enum": ["LOW", "MODERATE", "STRONG"]},
     },
     "required": [
-        "market_read", "strategy_view", "strategy_reason", "session_assessment", "news_assessment", "evidence_for",
+        "market_read", "strategy_view", "strategy_reason", "session_assessment", "news_assessment", "calendar_assessment", "evidence_for",
         "evidence_against", "next_confirmation", "risk_flags", "confidence_label",
     ],
     "additionalProperties": False,
@@ -156,8 +157,11 @@ def add_ai_commentary(result: dict, symbol: str, timeframe: str, mode: str) -> d
         "only when status is ACTIVE or COMPLETE; never treat INCOMPLETE ranges as confirmed levels. "
         "Explain current sessions, overlaps and price interaction with previous session highs/lows. "
         "Review only supplied recent headlines and explain possible gold/USD relevance without "
-        "asserting causation. If no headlines exist, say news context is unavailable. This is not "
-        "an economic calendar: never invent future release times or upcoming events. Never invent "
+        "asserting causation. If no headlines exist, say news context is unavailable. Review only "
+        "events supplied under economic_calendar; treat them as upcoming only when calendar status "
+        "is READY and their timestamp is in the future. Prioritize USD high/medium-impact events and "
+        "explain event risk cautiously. Never invent missing release times or events. If the calendar "
+        "is unavailable or has no upcoming events, state that clearly. Never invent "
         "missing prices, indicators, candle patterns, SMC events, timeframe readings, news, DXY, "
         "or yields. Do not claim a backtest or profitability. Explain conflicts and uncertainty. "
         "The deterministic_decision and projected_levels are read-only facts: do not approve, "
