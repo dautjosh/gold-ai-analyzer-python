@@ -71,11 +71,14 @@ def derive_five_minute_candles(source: pd.DataFrame, outputsize: int = 300) -> p
         raise MarketDataError("M5 cannot be derived because completed M1 candles are unavailable.")
     grouped = source.set_index("datetime").resample(
         "5min", origin="epoch", label="left", closed="left"
-    ).agg({
-        "open": "first", "high": "max", "low": "min",
-        "close": "last", "volume": "sum",
-        "source_bars": ("close", "count"),
-    })
+    ).agg(
+        open=("open", "first"),
+        high=("high", "max"),
+        low=("low", "min"),
+        close=("close", "last"),
+        volume=("volume", "sum"),
+        source_bars=("close", "count"),
+    )
     # A derived M5 candle is valid only when all five underlying M1 bars exist.
     frame = grouped.loc[grouped["source_bars"] == 5].drop(
         columns=["source_bars"]
