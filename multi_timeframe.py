@@ -14,6 +14,7 @@ INTERVALS = {
     "H1": "1h",
     "M30": "30min",
     "M15": "15min",
+    "M5": "5min",
     "M1": "1min",
 }
 
@@ -24,7 +25,8 @@ def read_timeframe(df, label=None):
         return "NEUTRAL"
     last = x.iloc[-1]
 
-    if label == "M1":
+    if label in ("M1", "M5"):
+        # M1 and internally-derived M5 share the same completed-candle rules.
         # Avoid the old three-consecutive-closes rule, which often confirmed
         # after the move. Accept either a clean continuation or a pullback
         # reclaim, while retaining ATR/body/range and EMA-slope noise filters.
@@ -87,10 +89,15 @@ def read_timeframe(df, label=None):
 
 
 def confirm_timeframes(scans: dict, decision: str, mode: str) -> tuple[bool, str, list[str]]:
-    required = set(INTERVALS)
-    if set(scans) != required:
-        return False, "The complete timeframe scan is unavailable.", [
-            "Refresh to obtain D1, H4, H1, M30, M15 and M1 readings."
+    # M1 is mandatory for scalping timing, but swing analysis deliberately
+    # does not depend on it. A missing interval is reported, never fabricated.
+    required = {"D1", "H4", "H1", "M30", "M15"}
+    if mode == "SCALP":
+        required.add("M1")
+    missing_timeframes = sorted(required - set(scans))
+    if missing_timeframes:
+        return False, "Multi-timeframe confirmation is incomplete; no trade levels are issued.", [
+            "Unavailable required timeframe(s): " + ", ".join(missing_timeframes) + "."
         ]
     if any(v not in ("BULLISH", "BEARISH", "NEUTRAL") for v in scans.values()):
         return False, "At least one timeframe has insufficient or invalid data.", [

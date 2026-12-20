@@ -9,7 +9,7 @@ import plotly.graph_objects as go
 from dash import Dash, Input, Output, State, dcc, html, no_update
 from flask import jsonify
 
-from market_data import fetch_candles, MarketDataError
+from market_data import fetch_candles, derive_five_minute_candles, MarketDataError
 from analysis_engine import add_indicators
 from research_engine import build_research
 from multi_timeframe import INTERVALS, read_timeframe
@@ -48,7 +48,7 @@ app.layout = html.Div([
         card([html.Div("LIVE MARKET DATA", className="eyebrow"),
             html.Div([
                 dcc.Dropdown(id="symbol", options=[{"label":"Gold • XAU/USD","value":"XAU/USD"},{"label":"Bitcoin • BTC/USD","value":"BTC/USD"}], value="XAU/USD", clearable=False),
-                dcc.Dropdown(id="timeframe", options=[{"label":v,"value":k} for k,v in [("1min","M1"),("15min","M15"),("30min","M30"),("1h","H1"),("4h","H4"),("1day","D1")]], value="15min", clearable=False),
+                dcc.Dropdown(id="timeframe", options=[{"label":v,"value":k} for k,v in [("1min","M1"),("5min","M5"),("15min","M15"),("30min","M30"),("1h","H1"),("4h","H4"),("1day","D1")]], value="15min", clearable=False),
                 dcc.Dropdown(id="mode", options=[{"label":"Scalping","value":"SCALP"},{"label":"Swing","value":"SWING"}], value="SCALP", clearable=False),
                 html.Button("Refresh analysis", id="refresh", n_clicks=0)
             ], className="controls"),
@@ -81,35 +81,55 @@ app.layout = html.Div([
 )
 def refresh_market(n, symbol, timeframe, mode):
     try:
-        # Fetch the six timeframe datasets concurrently. A small worker cap
-        # reduces serial waiting without creating a large provider request burst.
-        items = list(INTERVALS.items())
+        # Fetch timeframes independently: one unavailable interval must not
+        # erase a valid selected chart or the other completed-candle scans.
+        items = [(label, interval) for label, interval in INTERVALS.items() if label != "M5"]
         def fetch_named(item):
             label, provider_interval = item
             try:
-                return fetch_candles(symbol, provider_interval, 300)
+                requested = 500 if label == "M1" else 300
+                return label, fetch_candles(symbol, provider_interval, requested), None
             except Exception as exc:
-                raise MarketDataError(
-                    f"{label} ({provider_interval}) data request failed: {exc}"
-                ) from exc
+                return label, None, f"{label} ({provider_interval}) data request failed: {exc}"
 
         with ThreadPoolExecutor(max_workers=3) as pool:
-            frames = list(pool.map(fetch_named, items))
-        scan_frames = {label: frame for (label, _), frame in zip(items, frames)}
-        scans = {label: read_timeframe(scan_frames[label], label) for label, _ in items}
+            outcomes = list(pool.map(fetch_named, items))
+        scan_frames = {label: frame for label, frame, error in outcomes if frame is not None}
+        timeframe_errors = {label: error for label, frame, error in outcomes if error}
+        if "M1" in scan_frames:
+            try:
+                scan_frames["M5"] = derive_five_minute_candles(scan_frames["M1"], 300)
+            except MarketDataError as exc:
+                timeframe_errors["M5"] = f"M5 internal aggregation failed: {exc}"
+        else:
+            timeframe_errors["M5"] = "M5 internal aggregation unavailable because M1 data is missing."
         selected_label = next(label for label, interval in INTERVALS.items() if interval == timeframe)
+        if selected_label not in scan_frames:
+            raise MarketDataError(timeframe_errors.get(selected_label, f"{selected_label} data is unavailable."))
+        scans = {label: read_timeframe(scan_frames[label], label) for label in scan_frames}
         df = scan_frames[selected_label]
-        result = build_research(df, scans, mode)
+        timeframe_analyses = {
+            label: build_research(frame, scans, mode, timeframe_label=label)
+            for label, frame in scan_frames.items()
+        }
+        result = timeframe_analyses[selected_label]
         result["timeframe_scans"] = scans
-        result["session_context"] = build_session_context(
-            scan_frames["M15"], float(scan_frames["M15"]["close"].iloc[-1]), result.get("atr")
-        )
+        result["timeframe_errors"] = timeframe_errors
+        if "M15" in scan_frames:
+            result["session_context"] = build_session_context(
+                scan_frames["M15"], float(scan_frames["M15"]["close"].iloc[-1]), result.get("atr")
+            )
+        else:
+            result["session_context"] = {"status": "UNAVAILABLE", "note": "M15 candles unavailable; session levels are not calculated."}
         result["news_context"] = fetch_market_news(symbol)
         result = add_ai_commentary(result, symbol, timeframe, mode)
         payload = {"candles": df.tail(300).assign(datetime=df.datetime.astype(str)).to_dict("records"),
                    "analysis": result, "symbol": symbol, "timeframe": timeframe, "mode": mode,
-                   "timeframe_scans": scans, "updated": datetime.now(timezone.utc).isoformat()}
-        return payload, f"FRESH • {len(df)} completed candles • ANALYSED MODE: {mode} • Updated {datetime.now(timezone.utc).strftime('%H:%M:%S UTC')}", ""
+                   "timeframe_scans": scans, "timeframe_analyses": timeframe_analyses, "timeframe_errors": timeframe_errors,
+                   "updated": datetime.now(timezone.utc).isoformat()}
+        status = "FRESH" if not timeframe_errors else "PARTIAL DATA"
+        warning = "" if not timeframe_errors else "Some timeframes are unavailable: " + "; ".join(timeframe_errors)
+        return payload, f"{status} • {len(df)} completed {selected_label} candles • ANALYSED MODE: {mode} • Updated {datetime.now(timezone.utc).strftime('%H:%M:%S UTC')}", html.Div(warning, className="muted") if warning else ""
     except (MarketDataError, Exception) as exc:
         return no_update, "DATA UNAVAILABLE", html.Div(str(exc), className="error")
 
@@ -196,6 +216,29 @@ def render_market(data):
         plan.append(html.Ul([html.Li(item) for item in reading.get("next_steps", [])]))
         plan.append(html.P(reading.get("instruction", "No trade levels are available until confirmation."), className="muted"))
     details.append(html.Div(plan, className="trade-reading"))
+    independent_rows = []
+    for label, reading in data.get("timeframe_analyses", {}).items():
+        side = reading.get("decision", "WAIT")
+        if side in ("BUY", "SELL") and reading.get("entry_low") is not None:
+            summary = (f"Entry {reading['entry_low']:.2f}–{reading['entry_high']:.2f} • "
+                       f"SL {reading['stop_loss']:.2f} • TP1 {reading['tp1']:.2f} / "
+                       f"TP2 {reading['tp2']:.2f} / TP3 {reading['tp3']:.2f}")
+        else:
+            summary = reading.get("reason", "Insufficient local evidence.")
+        independent_rows.append(html.Div([
+            html.Strong(f"{label} • {side}"),
+            html.P(summary, className="muted")
+        ], className="session-row"))
+    for label, error in data.get("timeframe_errors", {}).items():
+        independent_rows.append(html.Div([
+            html.Strong(f"{label} • DATA UNAVAILABLE"),
+            html.P(error, className="muted")
+        ], className="session-row"))
+    details.append(html.Div([
+        html.Div("INDEPENDENT TIMEFRAME SETUPS", className="eyebrow"),
+        html.P("Each timeframe makes its own decision. Other timeframes are context, not permission.", className="muted"),
+        html.Div(independent_rows)
+    ], className="ai-note"))
     details.append(html.P("Rule-based analysis • Not independently backtested • No orders are placed.",className="disclaimer"))
     indicators = html.Ul([html.Li(f"EMA 20: {x.ema20.iloc[-1]:.2f}"),html.Li(f"EMA 50: {x.ema50.iloc[-1]:.2f}"),
         html.Li(f"EMA 200: {x.ema200.iloc[-1]:.2f}"),html.Li(f"RSI 14: {a.get('rsi',0):.1f}"),
