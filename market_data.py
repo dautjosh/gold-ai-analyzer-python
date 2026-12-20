@@ -187,12 +187,15 @@ def fetch_candles(symbol: str = "XAU/USD", interval: str = "15min", outputsize: 
 
     # Provider timestamps mark candle opens. Aggregate H4 from hourly OHLCV.
     if interval == "4h":
-        frame = frame.set_index("datetime").resample(
+        grouped = frame.set_index("datetime").resample(
             "4h", origin="epoch", label="left", closed="left"
-        ).agg({
-            "open": "first", "high": "max", "low": "min",
-            "close": "last", "volume": "sum",
-        }).dropna(subset=["open", "high", "low", "close"]).reset_index()
+        ).agg(
+            open=("open", "first"), high=("high", "max"), low=("low", "min"),
+            close=("close", "last"), volume=("volume", "sum"), source_bars=("close", "count"),
+        )
+        frame = grouped.loc[grouped["source_bars"] == 4].drop(columns=["source_bars"]).dropna(
+            subset=["open", "high", "low", "close"]
+        ).reset_index()
 
     # Exclude any still-forming candle.
     now_ts = pd.Timestamp.now(tz="UTC")
