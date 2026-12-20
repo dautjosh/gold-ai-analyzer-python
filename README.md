@@ -21,6 +21,9 @@ This is an independent Python implementation of the Gold AI Analyzer. It lives i
 - Fibonacci confirmed-swing retracement context
 - Adaptive strategy candidate ranking
 - Fresh six-timeframe directional confirmation for scalp and swing modes
+- Trading-session context: Asia range (00:00–09:00 UTC), Tokyo (09:00–15:00 JST), London (08:00–17:00 local) and New York (08:00–17:00 local), with daylight-saving-aware London/New York times
+- Completed-M15 session highs/lows, active-session state, London/New York overlap and price interaction with previous session boundaries
+- Recent gold/USD or BTC/macro headlines from GDELT DOC 2.0, cached for 15 minutes with source links and GDELT-seen timestamps
 - Entry zone, stop loss and three targets only when minimum evidence and timeframe confirmation pass
 - WAIT with no levels when evidence or timeframe data is incomplete
 - Responsive dark mobile-first dashboard
@@ -67,11 +70,13 @@ A manual refresh obtains six timeframe series for the selected instrument. A sho
 - After analysis, the dashboard displays a final trade reading: BUY/SELL or WAIT, reference entry (entry-zone midpoint), entry zone, stop loss and TP1/TP2/TP3 when the deterministic engine confirms a setup. When the engine says WAIT, all trade levels are withheld and the missing confirmations are shown.
 - If the deterministic engine says WAIT, the dashboard continues to show WAIT and no trade levels are authorized.
 - OpenAI is optional. Missing keys, quota failures, timeouts or invalid responses leave the deterministic engine running.
-- The model does not currently browse for news, DXY or real yields. Those feeds must be integrated as verified data sources before the brain can analyze them.
+- The model receives recent headline metadata from GDELT, but this is not a scheduled economic calendar. Upcoming CPI, PCE, NFP, FOMC or central-bank release times are not currently verified.
+- GDELT's seen timestamp is not guaranteed to be the publisher's original publication time. Headlines are context, not proof of causation or a directional trading signal.
+- DXY and US real-yield feeds are not yet connected.
 
 ## Important limitations in this initial build
 - The local research engine is deterministic and heuristic; it is not a proven profitable system.
-- Historical backtesting, persistent trade journal, DXY/real-yield/news context and automated forward outcome tracking are not yet ported.
+- Historical backtesting, persistent trade journal, DXY/real-yield feeds, a verified scheduled economic calendar and automated forward outcome tracking are not yet ported.
 - Pattern recognition is evidence, not a prediction.
 - Confidence is evidence quality, not probability of profit.
 - No orders are placed.
