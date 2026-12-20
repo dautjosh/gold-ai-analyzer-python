@@ -119,17 +119,25 @@ def build_session_context(m15: pd.DataFrame, last_price: float | None = None,
                 continue
             high, low = reference["high"], reference["low"]
             near = max(float(atr or 0) * 0.15, abs(float(last_price)) * 0.00015)
-            if last_price > high:
-                state = "ABOVE_PREVIOUS_HIGH"
-            elif last_price < low:
-                state = "BELOW_PREVIOUS_LOW"
+            recent = frame.iloc[-1]
+            candle_high = float(recent["high"])
+            candle_low = float(recent["low"])
+            candle_close = float(recent["close"]) if "close" in recent else float(last_price)
+            if candle_high > high and candle_close < high:
+                state = "SWEEP_ABOVE_PREVIOUS_HIGH"
+            elif candle_low < low and candle_close > low:
+                state = "SWEEP_BELOW_PREVIOUS_LOW"
+            elif candle_close > high:
+                state = "BREAKOUT_ABOVE_PREVIOUS_HIGH"
+            elif candle_close < low:
+                state = "BREAKDOWN_BELOW_PREVIOUS_LOW"
             elif high - last_price <= near:
                 state = "NEAR_PREVIOUS_HIGH"
             elif last_price - low <= near:
                 state = "NEAR_PREVIOUS_LOW"
             else:
                 state = "INSIDE_PREVIOUS_RANGE"
-            interactions.append({"session": name, "state": state, "high": high, "low": low})
+            interactions.append({"session": name, "state": state, "high": high, "low": low, "last_candle_high": candle_high, "last_candle_low": candle_low, "last_candle_close": candle_close})
 
     overlaps = []
     if "LONDON" in active_names and "NEW_YORK" in active_names:
