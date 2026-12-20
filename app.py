@@ -169,12 +169,12 @@ def enrich_research(data):
     frames.update({label: frame for label, frame, error in outcomes if frame is not None})
     errors.update({label: error for label, frame, error in outcomes if error})
 
-    if selected_label == "M1":
-        # The selected M1 chart is already present; reuse its exact completed candles.
-        selected_frame = pd.DataFrame(data["candles"])
-        selected_frame["datetime"] = pd.to_datetime(selected_frame["datetime"], utc=True)
-        selected_frame.attrs["quality"] = (data.get("analysis") or {}).get("data_quality", {})
-        frames["M1"] = selected_frame
+    # Reuse the selected chart's exact completed candles in background analysis
+    # and forward tracking; this avoids another provider request for that interval.
+    selected_frame = pd.DataFrame(data["candles"])
+    selected_frame["datetime"] = pd.to_datetime(selected_frame["datetime"], utc=True)
+    selected_frame.attrs["quality"] = (data.get("analysis") or {}).get("data_quality", {})
+    frames[selected_label] = selected_frame
     if "M1" in frames:
         try:
             frames["M5"] = derive_five_minute_candles(frames["M1"], 300)
