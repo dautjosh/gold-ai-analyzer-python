@@ -86,8 +86,11 @@ def build_session_context(m15: pd.DataFrame, last_price: float | None = None,
             if not candidate:
                 continue
             status = candidate.get("status")
-            if status == "INCOMPLETE" and incomplete is None:
-                incomplete = candidate
+            if status == "INCOMPLETE":
+                if incomplete is None:
+                    incomplete = candidate
+                if offset == 0 and primary is None:
+                    primary = candidate
             elif status in ("ACTIVE", "COMPLETE"):
                 if primary is None:
                     primary = candidate
