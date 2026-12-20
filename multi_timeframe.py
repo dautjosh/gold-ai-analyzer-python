@@ -14,6 +14,7 @@ INTERVALS = {
     "H1": "1h",
     "M30": "30min",
     "M15": "15min",
+    "M5": "5min",
     "M1": "1min",
 }
 
@@ -24,7 +25,8 @@ def read_timeframe(df, label=None):
         return "NEUTRAL"
     last = x.iloc[-1]
 
-    if label == "M1":
+    if label in ("M1", "M5"):
+        # M1 and internally-derived M5 share the same completed-candle rules.
         # Avoid the old three-consecutive-closes rule, which often confirmed
         # after the move. Accept either a clean continuation or a pullback
         # reclaim, while retaining ATR/body/range and EMA-slope noise filters.
