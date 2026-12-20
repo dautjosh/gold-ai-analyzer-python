@@ -357,8 +357,8 @@ def render_market(data, research_data=None):
     ], className="ai-note"))
     details.append(html.P("Rule-based analysis • Historical backtest available • Simulated results only • No orders are placed.",className="disclaimer"))
     indicators = html.Ul([html.Li(f"EMA 20: {x.ema20.iloc[-1]:.2f}"),html.Li(f"EMA 50: {x.ema50.iloc[-1]:.2f}"),
-        html.Li(f"EMA 200: {x.ema200.iloc[-1]:.2f}"),html.Li(f"RSI 14: {a.get('rsi',0):.1f}"),
-        html.Li(f"ATR 14: {a.get('atr',0):.2f}"),
+        html.Li(f"EMA 200: {x.ema200.iloc[-1]:.2f}"),html.Li(f"RSI 14: {rsi_display}"),
+        html.Li(f"ATR 14: {atr_display}"),
         html.Li(f"Structure trend: {a.get('market_regime', (a.get('smc') or {}).get('trend','Not confirmed'))}"),
         html.Li(f"Adaptive strategy: {a.get('strategy','WAIT_FOR_CONFIRMATION')}"),
         html.Li(f"Volatility regime: {(a.get('market_context') or {}).get('volatility_regime','Not available')}"),
