@@ -27,7 +27,7 @@ SYMBOLS = {
 }
 
 _CACHE: dict[tuple[str, str, int], tuple[float, pd.DataFrame]] = {}
-_CACHE_TTL_SECONDS = 90
+_CACHE_TTL_SECONDS = 30
 
 
 class MarketDataError(RuntimeError):
