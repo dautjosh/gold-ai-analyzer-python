@@ -14,7 +14,7 @@ def build_research(df, timeframe_scans: dict, mode: str) -> dict:
     base_indicators={"rsi":float(last.rsi),"atr":atr,"last_price":float(last.close)}
     smc=analyze_structure(x,atr); fib=analyze_fibonacci(x,atr); selection=select_strategy(x,atr,smc,fib)
     if selection["selected"]=="WAIT_FOR_CONFIRMATION":
-        return {**base_indicators,"decision":"WAIT","reason":selection["explanation"],"strategy":selection["selected"],"patterns":selection["patterns"],"smc":smc,"fibonacci":fib,"source":"RULE_BASED_FALLBACK"}
+        return {**base_indicators,"decision":"WAIT","reason":selection["explanation"],"strategy":selection["selected"],"patterns":selection["patterns"],"strategy_candidates":selection["candidates"],"smc":smc,"fibonacci":fib,"source":"RULE_BASED_FALLBACK"}
     patterns=selection["patterns"]
     sweep=smc["liquidity_sweeps"][-1] if smc["liquidity_sweeps"] else None
     bull_pattern=any(p["direction"]=="BULLISH" for p in patterns)
@@ -28,7 +28,7 @@ def build_research(df, timeframe_scans: dict, mode: str) -> dict:
     bull_score=int(bull_pattern)+2*int(bull_sweep)+int(bull_trend)+int(bull_fib)
     bear_score=int(bear_pattern)+2*int(bear_sweep)+int(bear_trend)+int(bear_fib)
     decision="BUY" if bull_score>=2 and bull_score>bear_score else "SELL" if bear_score>=2 and bear_score>bull_score else "WAIT"
-    base={**base_indicators,"decision":decision,"strategy":selection["selected"],"patterns":patterns,"smc":smc,"fibonacci":fib,"source":"RULE_BASED_FALLBACK"}
+    base={**base_indicators,"decision":decision,"strategy":selection["selected"],"patterns":patterns,"strategy_candidates":selection["candidates"],"smc":smc,"fibonacci":fib,"source":"RULE_BASED_FALLBACK"}
     if decision=="WAIT":
         return {**base,"reason":"Strategy candidate exists, but independent directional evidence is mixed or too weak. Wait for confirmation."}
     confirmed,mtf_reason,missing=confirm_timeframes(timeframe_scans,decision,mode)
