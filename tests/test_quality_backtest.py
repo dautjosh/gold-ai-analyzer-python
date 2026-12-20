@@ -89,10 +89,10 @@ def test_gold_weekend_closure_is_not_reported_as_stale():
 
 def test_gold_weekend_gap_is_not_counted_as_missing_trading_data():
     df=pd.DataFrame({
-        "datetime":pd.to_datetime(["2026-12-18T20:00:00Z","2026-12-20T22:00:00Z"]),
+        "datetime":pd.to_datetime(["2026-12-18T21:00:00Z","2026-12-20T23:00:00Z"]),
         "open":[100,101],"high":[101,102],"low":[99,100],"close":[100.5,101.5],"volume":[10,10]
     })
-    q=assess_candles(df,"1h",now=pd.Timestamp("2026-12-20T23:00:00Z"),symbol="XAU/USD")
+    q=assess_candles(df,"1h",now=pd.Timestamp("2026-12-21T00:00:00Z"),symbol="XAU/USD")
     assert q["gap_count"]==0
 
 
