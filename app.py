@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 import pandas as pd
 import plotly.graph_objects as go
 from dash import Dash, Input, Output, State, dcc, html, no_update
-from flask import jsonify
+from flask import jsonify, request
 
 from market_data import fetch_candles, derive_five_minute_candles, MarketDataError
 from analysis_engine import add_indicators
@@ -16,6 +16,8 @@ from multi_timeframe import INTERVALS, read_timeframe
 from ai_research import add_ai_commentary, attach_trade_reading
 from session_engine import build_session_context
 from news_context import fetch_market_news
+from backtest_engine import run_backtest
+from forward_tracker import record_signal, update_outcomes, performance_summary
 
 app = Dash(__name__, title="Gold AI Analyzer • Python", suppress_callback_exceptions=True)
 server = app.server
@@ -202,6 +204,16 @@ def enrich_research(data):
     result["timeframe_errors"] = errors
     result["session_context"] = session_context
     result["news_context"] = fetch_market_news(symbol)
+    # Forward tracking uses only subsequent completed candles; it never sends orders.
+    for label, frame in frames.items():
+        try:
+            update_outcomes(symbol, label, frame)
+            candle_time = pd.Timestamp(frame["datetime"].iloc[-1]).isoformat()
+            record_signal(symbol, label, candle_time, analyses.get(label, {}))
+        except Exception:
+            # A journal write failure must never break market analysis.
+            pass
+    result["forward_performance"] = performance_summary(symbol)
     result = add_ai_commentary(result, symbol, data.get("timeframe", "15min"), mode)
     return {
         "updated": data.get("updated"),
@@ -301,6 +313,19 @@ def render_market(data, research_data=None):
         plan.append(html.Ul([html.Li(item) for item in reading.get("next_steps", [])]))
         plan.append(html.P(reading.get("instruction", "No trade levels are available until confirmation."), className="muted"))
     details.append(html.Div(plan, className="trade-reading"))
+    quality = a.get("data_quality") or {}
+    q_status = quality.get("status", "NOT REPORTED")
+    q_notes = quality.get("issues", []) + quality.get("warnings", [])
+    details.append(html.Div([html.Div("DATA QUALITY", className="eyebrow"),
+        html.Strong(f"{q_status} • {quality.get('bars', len(df))} candles • {quality.get('gap_count', 0)} gaps"),
+        html.P("; ".join(q_notes) if q_notes else "OHLC bounds and freshness checks passed for the selected candle series.", className="muted")], className="ai-note"))
+    perf = a.get("forward_performance") or performance_summary(data.get("symbol"))
+    details.append(html.Div([html.Div("FORWARD SIGNAL TRACKING", className="eyebrow"),
+        html.P(f"Signals {perf.get('total_signals',0)} • Open {perf.get('open_signals',0)} • Closed {perf.get('closed_signals',0)} • Wins {perf.get('wins',0)} • Losses {perf.get('losses',0)}"),
+        html.P((f"Observed win rate: {perf['win_rate_pct']}% • simulated candle outcomes, not broker fills." if perf.get("win_rate_pct") is not None else "Not enough closed forward signals to calculate a win rate."), className="muted")], className="ai-note"))
+    from urllib.parse import quote
+    backtest_url = f"/backtest?symbol={quote(data.get('symbol','XAU/USD'))}&timeframe={quote(data.get('selected_label','M15'))}&mode={quote(data.get('mode','SCALP'))}"
+    details.append(html.P([html.A("Open historical backtest report", href=backtest_url, target="_blank")], className="muted"))
     independent_rows = []
     for label, reading in data.get("timeframe_analyses", {}).items():
         side = reading.get("decision", "WAIT")
@@ -406,9 +431,38 @@ def render_market(data, research_data=None):
     return fig, metrics, card(details), indicators, patterns, html.Div(session_cards), html.Div(news_cards)
 
 
+@server.get("/backtest")
+def backtest_report():
+    symbol=request.args.get("symbol","XAU/USD")
+    label=request.args.get("timeframe","M15").upper()
+    mode=request.args.get("mode","SCALP").upper()
+    if symbol not in ("XAU/USD","BTC/USD") or label not in INTERVALS or mode not in ("SCALP","SWING"):
+        return jsonify({"error":"Unsupported symbol, timeframe or mode."}),400
+    interval=next(key for key,value in INTERVALS.items() if value==label)
+    try:
+        if label=="M5":
+            source=fetch_candles(symbol,"1min",1500)
+            frame=derive_five_minute_candles(source,300)
+        else:
+            frame=fetch_candles(symbol,interval,600)
+        report=run_backtest(frame,label,mode,max_signals=50,warmup=220)
+        report.update({"symbol":symbol,"timeframe":label,"mode":mode,"candles_tested":len(frame)})
+        return jsonify(report)
+    except Exception as exc:
+        return jsonify({"status":"UNAVAILABLE","error":str(exc)}),503
+
+
+@server.get("/performance")
+def forward_performance():
+    symbol=request.args.get("symbol")
+    if symbol and symbol not in ("XAU/USD","BTC/USD"):
+        return jsonify({"error":"Unsupported symbol."}),400
+    return jsonify(performance_summary(symbol))
+
+
 @server.get("/health")
 def health():
-    return jsonify({"status":"ok","application":"Gold AI Analyzer Python Edition"})
+    return jsonify({"status":"ok","application":"Gold AI Analyzer Python Edition","data_validation":"enabled","historical_backtest":"available","forward_tracking":"available"})
 
 
 if __name__ == "__main__":
