@@ -93,3 +93,16 @@ footer{display:flex;justify-content:space-between;gap:15px;color:#78889b;font-si
  footer{flex-direction:column;padding:20px 3px 8px;gap:8px}
 }
 @media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important;transition:none!important}}
+
+/* Research-first information hierarchy */
+.timeframe-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:14px}
+.timeframe-card{min-width:0;padding:13px 14px;border:1px solid #29384a;border-radius:12px;background:linear-gradient(145deg,#111c2a,#0b1420)}
+.timeframe-card-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:7px}
+.timeframe-card-head strong:first-child{font-size:13px;letter-spacing:.8px;color:#f0d59a}
+.timeframe-card p{margin:5px 0;font-size:11px;overflow-wrap:anywhere}
+.timeframe-card p:not(.muted){color:#e2e8ef;font-weight:650}
+.timeframe-card .unavailable{color:var(--red);font-size:10px}
+.trade-reading .metrics-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
+#decision-card .trade-reading .metric-card{margin:0}
+@media(max-width:900px){.timeframe-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:620px){.timeframe-grid{grid-template-columns:1fr}.trade-reading .metrics-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
