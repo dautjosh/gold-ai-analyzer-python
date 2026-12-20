@@ -63,7 +63,7 @@ This is an independent Python implementation of the Gold AI Analyzer. It lives i
 The included `render.yaml` describes this configuration. This Python repository deploys independently. It has no connection to the TypeScript Vercel project.
 
 ## Provider usage
-A manual refresh obtains the five provider series needed for the selected instrument; M5 is aggregated from the M1 series locally. A short in-process cache prevents duplicate calls within 60 seconds. This is designed for manual research, not continuous polling. Avoid repeated refresh taps. Check the SiftingIO dashboard for your actual market access and current request allowance.
+A manual refresh obtains six provider timeframe series for the selected instrument; M5 is aggregated from the M1 series locally. A short in-process cache prevents duplicate calls within 60 seconds. This is designed for manual research, not continuous polling. Avoid repeated refresh taps. Check the SiftingIO dashboard for your actual market access and current request allowance.
 
 ## AI research brain safeguards
 - Uses the OpenAI Responses API with a strict JSON schema.
