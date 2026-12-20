@@ -128,7 +128,8 @@ def refresh_market(n, symbol, timeframe, mode):
             "timeframe_errors": {},
             "updated": updated,
         }
-        status = f"SELECTED TIMEFRAME READY • {len(df)} completed {selected_label} candles • OTHER RESEARCH LOADING"
+        quality_status = (result.get("data_quality") or {}).get("status", "NOT REPORTED")
+        status = f"SELECTED TIMEFRAME READY • DATA {quality_status} • {len(df)} completed {selected_label} candles • OTHER RESEARCH LOADING"
         return payload, status, ""
     except Exception as exc:
         return no_update, "DATA UNAVAILABLE", html.Div(str(exc), className="error")
@@ -356,6 +357,8 @@ def render_market(data, research_data=None):
         html.Li(f"ATR 14: {a.get('atr',0):.2f}"),
         html.Li(f"Structure trend: {a.get('market_regime', (a.get('smc') or {}).get('trend','Not confirmed'))}"),
         html.Li(f"Adaptive strategy: {a.get('strategy','WAIT_FOR_CONFIRMATION')}"),
+        html.Li(f"Volatility regime: {(a.get('market_context') or {}).get('volatility_regime','Not available')}"),
+        html.Li(f"EMA20 slope: {(a.get('market_context') or {}).get('ema20_slope_bias','Not available')}"),
         html.Li(f"Fibonacci: {(a.get('fibonacci') or {}).get('retracement_status','Unavailable')}"),
         html.Li('Timeframe scan: ' + ', '.join(k + ' ' + v for k,v in data.get('timeframe_scans',{}).items()))])
     patterns = html.Ul([html.Li(f"{p['name']} • {p['direction']} • {p.get('strength','evidence')}") for p in a.get("patterns",[])]) if a.get("patterns") else html.P("No completed-candle pattern met the current recognition rules.",className="muted")
