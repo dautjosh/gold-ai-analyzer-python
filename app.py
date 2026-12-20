@@ -84,10 +84,17 @@ def refresh_market(n, symbol, timeframe, mode):
         # Fetch the six timeframe datasets concurrently. A small worker cap
         # reduces serial waiting without creating a large provider request burst.
         items = list(INTERVALS.items())
+        def fetch_named(item):
+            label, provider_interval = item
+            try:
+                return fetch_candles(symbol, provider_interval, 300)
+            except Exception as exc:
+                raise MarketDataError(
+                    f"{label} ({provider_interval}) data request failed: {exc}"
+                ) from exc
+
         with ThreadPoolExecutor(max_workers=3) as pool:
-            frames = list(pool.map(
-                lambda item: fetch_candles(symbol, item[1], 300), items
-            ))
+            frames = list(pool.map(fetch_named, items))
         scan_frames = {label: frame for (label, _), frame in zip(items, frames)}
         scans = {label: read_timeframe(scan_frames[label], label) for label, _ in items}
         selected_label = next(label for label, interval in INTERVALS.items() if interval == timeframe)
@@ -117,7 +124,15 @@ def render_market(data):
     if not data:
         blank = go.Figure().update_layout(template="plotly_dark", paper_bgcolor=PANEL, plot_bgcolor=PANEL,
             annotations=[{"text":"Tap Refresh analysis to load validated market data","showarrow":False,"font":{"color":MUTED}}])
-        return blank, [metric("LAST PRICE","—","Waiting for live data"), metric("RSI 14","—"), metric("ATR 14","—"), metric("MARKET BIAS","WAIT")], card("No market analysis yet. Refresh to fetch completed candles."), "Awaiting market data.", "No patterns detected yet."
+        return (
+            blank,
+            [metric("LAST PRICE","—","Waiting for live data"), metric("RSI 14","—"), metric("ATR 14","—"), metric("MARKET BIAS","WAIT")],
+            card("No market analysis yet. Refresh to fetch completed candles."),
+            "Awaiting market data.",
+            "No patterns detected yet.",
+            html.P("Session data will appear after a successful market-data refresh.", className="muted"),
+            html.P("News and calendar data will appear after a successful market-data refresh.", className="muted"),
+        )
     df = pd.DataFrame(data["candles"])
     df["datetime"] = pd.to_datetime(df["datetime"])
     x = add_indicators(df)
