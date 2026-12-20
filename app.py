@@ -96,6 +96,13 @@ def refresh_market(n, symbol, timeframe, mode):
             outcomes = list(pool.map(fetch_named, items))
         scan_frames = {label: frame for label, frame, error in outcomes if frame is not None}
         timeframe_errors = {label: error for label, frame, error in outcomes if error}
+        if "M1" in scan_frames:
+            try:
+                scan_frames["M5"] = derive_five_minute_candles(scan_frames["M1"], 300)
+            except MarketDataError as exc:
+                timeframe_errors["M5"] = f"M5 internal aggregation failed: {exc}"
+        else:
+            timeframe_errors["M5"] = "M5 internal aggregation unavailable because M1 data is missing."
         selected_label = next(label for label, interval in INTERVALS.items() if interval == timeframe)
         if selected_label not in scan_frames:
             raise MarketDataError(timeframe_errors.get(selected_label, f"{selected_label} data is unavailable."))
