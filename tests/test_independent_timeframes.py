@@ -43,6 +43,7 @@ def test_m1_and_m5_use_the_same_completed_candle_structure_rules():
 
 def test_opposing_other_timeframe_does_not_veto_local_trade_setup(monkeypatch):
     bars = minute_bars(260)
+    monkeypatch.setattr(research_engine, "read_timeframe", lambda df, label: "BULLISH")
     monkeypatch.setattr(research_engine, "analyze_structure", lambda x, atr: {
         "trend": "BULLISH", "liquidity_sweeps": []
     })
