@@ -4,6 +4,7 @@ from analysis_engine import add_indicators
 from structure_engine import analyze_structure
 from fibonacci_engine import analyze_fibonacci
 from strategy_engine import select_strategy
+from multi_timeframe import read_timeframe
 
 
 def build_research(df, timeframe_scans: dict | None = None, mode: str = "SCALP", timeframe_label: str | None = None) -> dict:
@@ -30,15 +31,27 @@ def build_research(df, timeframe_scans: dict | None = None, mode: str = "SCALP",
     base={**base_indicators,"decision":decision,"strategy":selection["selected"],"patterns":patterns,"strategy_candidates":selection["candidates"],"smc":smc,"fibonacci":fib,"source":"RULE_BASED_FALLBACK"}
     if decision=="WAIT":
         return {**base,"reason":"Strategy candidate exists, but independent directional evidence is mixed or too weak. Wait for confirmation."}
-    # Each timeframe is analysed on its own completed-candle series.
-    # Other timeframes contribute optional confluence only; they never veto
+    # M1 and M5 must pass their own completed-candle continuation or
+    # EMA20 pullback-reclaim trigger. This is a local rule, not MTF permission.
+    local_label = timeframe_label or "Selected timeframe"
+    wanted = "BULLISH" if decision == "BUY" else "BEARISH"
+    if timeframe_label in ("M1", "M5"):
+        local_trigger = read_timeframe(df, timeframe_label)
+        if local_trigger != wanted:
+            return {
+                **base,
+                "decision": "WAIT",
+                "reason": f"{timeframe_label} strategy candidate is not supported by its own filtered completed-candle trigger ({local_trigger}).",
+                "missing_confirmations": [f"Waiting for the {timeframe_label} continuation or EMA20 pullback-reclaim trigger."],
+                "local_trigger": local_trigger,
+            }
+    # Other timeframe readings are optional confluence only; they never veto
     # an otherwise valid local setup or become a mandatory data dependency.
     timeframe_scans = timeframe_scans or {}
-    wanted = "BULLISH" if decision == "BUY" else "BEARISH"
-    aligned = [name for name, value in timeframe_scans.items() if value == wanted]
-    opposed = [name for name, value in timeframe_scans.items()
+    other_scans = {name: value for name, value in timeframe_scans.items() if name != timeframe_label}
+    aligned = [name for name, value in other_scans.items() if value == wanted]
+    opposed = [name for name, value in other_scans.items()
                if value == ("BEARISH" if decision == "BUY" else "BULLISH")]
-    local_label = timeframe_label or "Selected timeframe"
     confluence_note = (
         f"{local_label} setup stands independently. "
         f"Optional confluence: {len(aligned)} aligned / {len(opposed)} opposing timeframe readings."
