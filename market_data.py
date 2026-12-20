@@ -5,7 +5,7 @@ import os
 import time
 from datetime import datetime, timedelta, timezone
 
-from market_quality import assess_candles
+from market_quality import assess_candles, _gold_market_open
 
 import pandas as pd
 import requests
@@ -106,6 +106,32 @@ def derive_five_minute_candles(source: pd.DataFrame, outputsize: int = 300, symb
     return frame
 
 
+
+def aggregate_four_hour_candles(frame: pd.DataFrame, symbol: str = "XAU/USD") -> pd.DataFrame:
+    """Aggregate H1 bars into UTC-aligned H4 bars, allowing the scheduled gold rollover hour."""
+    if frame is None or frame.empty:
+        return pd.DataFrame(columns=["datetime","open","high","low","close","volume"])
+    grouped=frame.set_index("datetime").resample(
+        "4h",origin="epoch",label="left",closed="left"
+    ).agg(
+        open=("open","first"),high=("high","max"),low=("low","min"),
+        close=("close","last"),volume=("volume","sum"),source_bars=("close","count")
+    )
+    if symbol=="XAU/USD":
+        expected=[]
+        for bucket_start in grouped.index:
+            expected.append(sum(
+                _gold_market_open(pd.Timestamp(bucket_start)+pd.Timedelta(hours=offset))
+                for offset in range(4)
+            ))
+        expected_series=pd.Series(expected,index=grouped.index)
+        complete=(expected_series>=3)&(grouped["source_bars"]==expected_series)
+    else:
+        complete=grouped["source_bars"]==4
+    return grouped.loc[complete].drop(columns=["source_bars"]).dropna(
+        subset=["open","high","low","close"]
+    ).reset_index()
+
 def _derive_five_minute(symbol: str, outputsize: int) -> pd.DataFrame:
     """Build M5 candles only from completed provider M1 candles."""
     frame = derive_five_minute_candles(fetch_candles(symbol, "1min", 500), outputsize, symbol)
@@ -190,15 +216,7 @@ def fetch_candles(symbol: str = "XAU/USD", interval: str = "15min", outputsize: 
 
     # Provider timestamps mark candle opens. Aggregate H4 from hourly OHLCV.
     if interval == "4h":
-        grouped = frame.set_index("datetime").resample(
-            "4h", origin="epoch", label="left", closed="left"
-        ).agg(
-            open=("open", "first"), high=("high", "max"), low=("low", "min"),
-            close=("close", "last"), volume=("volume", "sum"), source_bars=("close", "count"),
-        )
-        frame = grouped.loc[grouped["source_bars"] == 4].drop(columns=["source_bars"]).dropna(
-            subset=["open", "high", "low", "close"]
-        ).reset_index()
+        frame = aggregate_four_hour_candles(frame, symbol)
 
     # Exclude any still-forming candle.
     now_ts = pd.Timestamp.now(tz="UTC")
