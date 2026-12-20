@@ -87,3 +87,50 @@ def test_ai_cannot_invent_a_strategy_not_in_candidate_list(monkeypatch):
     }, "BTC/USD", "15min", "SCALP")
     assert result["brain_research"]["strategy_view"] == "WAIT_FOR_CONFIRMATION"
     assert "not among the strategies" in result["brain_research"]["strategy_reason"]
+
+
+
+def test_trade_reading_provides_entry_sl_and_targets_from_engine_levels(monkeypatch):
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    result = add_ai_commentary({
+        "decision": "BUY",
+        "reason": "Completed-candle confirmation passed.",
+        "entry_low": 2640.0,
+        "entry_high": 2642.0,
+        "stop_loss": 2634.0,
+        "tp1": 2651.0,
+        "tp2": 2655.0,
+        "tp3": 2660.0,
+        "confidence": 56,
+    }, "XAU/USD", "1min", "SCALP")
+    reading = result["trade_reading"]
+    assert reading["decision"] == "BUY"
+    assert reading["entry"] == 2641.0
+    assert reading["entry_low"] == 2640.0
+    assert reading["entry_high"] == 2642.0
+    assert reading["stop_loss"] == 2634.0
+    assert reading["tp1"] == 2651.0
+    assert reading["tp2"] == 2655.0
+    assert reading["tp3"] == 2660.0
+    assert "Do not chase" in reading["instruction"]
+
+
+def test_wait_trade_reading_never_displays_trade_levels(monkeypatch):
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    result = add_ai_commentary({
+        "decision": "WAIT",
+        "reason": "M1 trigger is not confirmed.",
+        "missing_confirmations": ["Wait for M1 trigger."],
+        "entry_low": 2640.0,
+        "entry_high": 2642.0,
+        "stop_loss": 2634.0,
+        "tp1": 2651.0,
+        "tp2": 2655.0,
+        "tp3": 2660.0,
+    }, "XAU/USD", "1min", "SCALP")
+    reading = result["trade_reading"]
+    assert reading["decision"] == "WAIT"
+    assert reading["entry"] is None
+    assert reading["stop_loss"] is None
+    assert reading["tp1"] is None
+    assert reading["next_steps"] == ["Wait for M1 trigger."]
