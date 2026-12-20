@@ -52,3 +52,27 @@ def test_missing_data_is_not_silently_filled():
         assert "completed M1 candles are unavailable" in str(exc)
     else:
         raise AssertionError("Expected M5 aggregation to reject missing M1 data")
+
+
+def test_h4_aggregation_accepts_three_trading_hours_across_gold_rollover():
+    import pandas as pd
+    from market_data import aggregate_four_hour_candles
+    frame=pd.DataFrame({
+        "datetime":pd.to_datetime([
+            "2026-12-21T20:00:00Z",
+            "2026-12-21T21:00:00Z",
+            "2026-12-21T23:00:00Z",
+        ]),
+        "open":[2000.0,2001.0,2002.0],
+        "high":[2002.0,2003.0,2004.0],
+        "low":[1999.0,2000.0,2001.0],
+        "close":[2001.0,2002.0,2003.0],
+        "volume":[10,20,30],
+    })
+    result=aggregate_four_hour_candles(frame,"XAU/USD")
+    assert len(result)==1
+    assert result.iloc[0].open==2000.0
+    assert result.iloc[0].high==2004.0
+    assert result.iloc[0].low==1999.0
+    assert result.iloc[0].close==2003.0
+    assert result.iloc[0].volume==60
