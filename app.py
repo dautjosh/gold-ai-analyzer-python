@@ -125,6 +125,9 @@ def refresh_market(n, symbol, timeframe, mode):
             )
         else:
             result["session_context"] = {"status": "UNAVAILABLE", "note": "M15 candles unavailable; session levels are not calculated."}
+        result["ai_status"] = "LOADING"
+        result["ai_commentary"] = "Market analysis is ready. AI research is loading separately."
+        result["brain_research"] = None
         result["news_context"] = {
             "status": "LOADING",
             "provider": "Market research feeds",
@@ -320,7 +323,12 @@ def render_market(data, research_data=None):
             html.P(f"{article.get('source', 'Source unavailable')} • Seen by GDELT: {article.get('seen_at_utc') or 'Time unavailable'}", className="muted")
         ], className="news-row"))
     if not news_data.get("articles"):
-        news_cards.append(html.P(news_data.get("error", "No matching headlines were returned. Do not infer a news catalyst."), className="muted"))
+        news_message = (
+            "News research is loading separately from the market analysis."
+            if news_data.get("status") == "LOADING"
+            else news_data.get("error", "No matching headlines were returned. Do not infer a news catalyst.")
+        )
+        news_cards.append(html.P(news_message, className="muted"))
     news_cards.append(html.P(news_data.get("timestamp_note", ""), className="muted"))
     calendar = news_data.get("economic_calendar") or {}
     news_cards.append(html.H4("UPCOMING USD ECONOMIC EVENTS"))
@@ -338,10 +346,12 @@ def render_market(data, research_data=None):
             )
         ], className="news-row"))
     if not calendar.get("events"):
-        news_cards.append(html.P(
-            calendar.get("error", "No verified upcoming USD medium/high-impact events in the feed window."),
-            className="muted"
-        ))
+        calendar_message = (
+            "Economic calendar is loading."
+            if calendar.get("status") == "LOADING"
+            else calendar.get("error", "No verified upcoming USD medium/high-impact events in the feed window.")
+        )
+        news_cards.append(html.P(calendar_message, className="muted"))
     news_cards.append(html.P(calendar.get("note", ""), className="muted"))
     return fig, metrics, card(details), indicators, patterns, html.Div(session_cards), html.Div(news_cards)
 
