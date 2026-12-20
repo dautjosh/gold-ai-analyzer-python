@@ -76,7 +76,7 @@ def _bars_to_frame(payload: dict) -> pd.DataFrame:
     return frame[["datetime", "open", "high", "low", "close", "volume"]]
 
 
-def derive_five_minute_candles(source: pd.DataFrame, outputsize: int = 300) -> pd.DataFrame:
+def derive_five_minute_candles(source: pd.DataFrame, outputsize: int = 300, symbol: str = "XAU/USD") -> pd.DataFrame:
     """Aggregate already-fetched, completed M1 candles into independent M5 bars."""
     if source is None or source.empty:
         raise MarketDataError("M5 cannot be derived because completed M1 candles are unavailable.")
@@ -101,14 +101,14 @@ def derive_five_minute_candles(source: pd.DataFrame, outputsize: int = 300) -> p
             f"Only {len(frame)} completed internally-derived M5 candles are available; at least 50 are required."
         )
     frame = frame.tail(int(outputsize)).reset_index(drop=True)
-    quality = assess_candles(frame, "5min")
+    quality = assess_candles(frame, "5min", symbol=symbol)
     frame.attrs["quality"] = quality
     return frame
 
 
 def _derive_five_minute(symbol: str, outputsize: int) -> pd.DataFrame:
     """Build M5 candles only from completed provider M1 candles."""
-    frame = derive_five_minute_candles(fetch_candles(symbol, "1min", 500), outputsize)
+    frame = derive_five_minute_candles(fetch_candles(symbol, "1min", 500), outputsize, symbol)
     _CACHE[(symbol, "5min", outputsize)] = (time.monotonic(), frame.copy())
     return frame
 
@@ -184,7 +184,7 @@ def fetch_candles(symbol: str = "XAU/USD", interval: str = "15min", outputsize: 
 
     frame = _bars_to_frame(payload)
     frame = frame.sort_values("datetime", na_position="last").reset_index(drop=True)
-    raw_quality = assess_candles(frame, "1h" if interval == "4h" else interval)
+    raw_quality = assess_candles(frame, "1h" if interval == "4h" else interval, symbol=symbol)
     if raw_quality["status"] == "INVALID":
         raise MarketDataError("Raw provider candles failed integrity checks: " + "; ".join(raw_quality["issues"]))
 
@@ -209,7 +209,7 @@ def fetch_candles(symbol: str = "XAU/USD", interval: str = "15min", outputsize: 
         )
 
     frame = frame.tail(int(outputsize)).reset_index(drop=True)
-    quality = assess_candles(frame, interval)
+    quality = assess_candles(frame, interval, symbol=symbol)
     if quality["status"] == "INVALID":
         raise MarketDataError("Market data failed integrity checks: " + "; ".join(quality["issues"]))
     frame.attrs["quality"] = quality
