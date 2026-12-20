@@ -17,6 +17,7 @@ from ai_research import add_ai_commentary, attach_trade_reading
 from session_engine import build_session_context
 from news_context import fetch_market_news
 from backtest_engine import run_backtest
+from backtest_report import render_backtest_html
 from forward_tracker import record_signal, update_outcomes, performance_summary
 
 app = Dash(__name__, title="Gold AI Analyzer • Python", suppress_callback_exceptions=True)
@@ -360,7 +361,7 @@ def render_market(data, research_data=None):
     perf_summary.append(html.P(perf.get("note", ""), className="muted"))
     details.append(html.Div(perf_summary, className="ai-note"))
     from urllib.parse import quote
-    backtest_url = f"/backtest?symbol={quote(data.get('symbol','XAU/USD'))}&timeframe={quote(data.get('selected_label','M15'))}&mode={quote(data.get('mode','SCALP'))}"
+    backtest_url = f"/backtest/report?symbol={quote(data.get('symbol','XAU/USD'))}&timeframe={quote(data.get('selected_label','M15'))}&mode={quote(data.get('mode','SCALP'))}"
     details.append(html.P([html.A("Open historical backtest report", href=backtest_url, target="_blank")], className="muted"))
     independent_cards = []
     timeframe_order = ["M1", "M5", "M15", "M30", "H1", "H4", "D1"]
@@ -490,6 +491,27 @@ def render_market(data, research_data=None):
         news_cards.append(html.P(calendar_message, className="muted"))
     news_cards.append(html.P(calendar.get("note", ""), className="muted"))
     return fig, metrics, card(details), indicators, patterns, html.Div(session_cards), html.Div(news_cards)
+
+
+@server.get("/backtest/report")
+def backtest_report_page():
+    """Human-readable report; the existing JSON /backtest API remains unchanged."""
+    symbol=request.args.get("symbol","XAU/USD")
+    label=request.args.get("timeframe","M15").upper()
+    mode=request.args.get("mode","SCALP").upper()
+    if symbol not in ("XAU/USD","BTC/USD") or label not in INTERVALS or mode not in ("SCALP","SWING"):
+        return "Unsupported symbol, timeframe or mode.",400
+    try:
+        if label=="M5":
+            source=fetch_candles(symbol,"1min",1500)
+            frame=derive_five_minute_candles(source,300,symbol)
+        else:
+            frame=fetch_candles(symbol,INTERVALS[label],600)
+        report=run_backtest(frame,label,mode,max_signals=50,warmup=220)
+        report.update({"symbol":symbol,"timeframe":label,"mode":mode,"candles_tested":len(frame)})
+        return render_backtest_html(report)
+    except Exception as exc:
+        return f"Historical report unavailable: {str(exc)}",503
 
 
 @server.get("/backtest")
