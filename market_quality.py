@@ -22,7 +22,7 @@ GOLD_WEEKEND_GRACE = timedelta(hours=72)
 
 
 def _gold_market_open(ts: pd.Timestamp) -> bool:
-    """Approximate global spot-gold dealing hours in UTC, including daily rollover."""
+    """Approximate global spot-gold dealing hours using New York local time."""
     local = ts.to_pydatetime().astimezone(ZoneInfo("America/New_York"))
     weekday = local.weekday()  # Monday=0, Sunday=6
     minute = local.hour * 60 + local.minute
@@ -114,7 +114,7 @@ def assess_candles(frame: pd.DataFrame, interval: str, now=None, symbol: str = "
         minute=local_now.hour*60+local_now.minute
         if weekday in (4,5,6) and (weekday in (4,5) or minute<18*60):
             days_since_friday=(weekday-4)%7
-            friday_date=local_now.date()-pd.Timedelta(days=days_since_friday)
+            friday_date=local_now.date()-timedelta(days=days_since_friday)
             friday_close=pd.Timestamp(friday_date).tz_localize("America/New_York")+pd.Timedelta(hours=17)
             friday_close=friday_close.tz_convert("UTC")
             # A weekend pause is expected only if the last candle actually reached Friday's close.
