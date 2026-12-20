@@ -81,35 +81,43 @@ app.layout = html.Div([
 )
 def refresh_market(n, symbol, timeframe, mode):
     try:
-        # Fetch the six timeframe datasets concurrently. A small worker cap
-        # reduces serial waiting without creating a large provider request burst.
+        # Fetch timeframes independently: one unavailable interval must not
+        # erase a valid selected chart or the other completed-candle scans.
         items = list(INTERVALS.items())
         def fetch_named(item):
             label, provider_interval = item
             try:
-                return fetch_candles(symbol, provider_interval, 300)
+                return label, fetch_candles(symbol, provider_interval, 300), None
             except Exception as exc:
-                raise MarketDataError(
-                    f"{label} ({provider_interval}) data request failed: {exc}"
-                ) from exc
+                return label, None, f"{label} ({provider_interval}) data request failed: {exc}"
 
         with ThreadPoolExecutor(max_workers=3) as pool:
-            frames = list(pool.map(fetch_named, items))
-        scan_frames = {label: frame for (label, _), frame in zip(items, frames)}
-        scans = {label: read_timeframe(scan_frames[label], label) for label, _ in items}
+            outcomes = list(pool.map(fetch_named, items))
+        scan_frames = {label: frame for label, frame, error in outcomes if frame is not None}
+        timeframe_errors = {label: error for label, frame, error in outcomes if error}
         selected_label = next(label for label, interval in INTERVALS.items() if interval == timeframe)
+        if selected_label not in scan_frames:
+            raise MarketDataError(timeframe_errors.get(selected_label, f"{selected_label} data is unavailable."))
+        scans = {label: read_timeframe(scan_frames[label], label) for label in scan_frames}
         df = scan_frames[selected_label]
         result = build_research(df, scans, mode)
         result["timeframe_scans"] = scans
-        result["session_context"] = build_session_context(
-            scan_frames["M15"], float(scan_frames["M15"]["close"].iloc[-1]), result.get("atr")
-        )
+        result["timeframe_errors"] = timeframe_errors
+        if "M15" in scan_frames:
+            result["session_context"] = build_session_context(
+                scan_frames["M15"], float(scan_frames["M15"]["close"].iloc[-1]), result.get("atr")
+            )
+        else:
+            result["session_context"] = {"status": "UNAVAILABLE", "note": "M15 candles unavailable; session levels are not calculated."}
         result["news_context"] = fetch_market_news(symbol)
         result = add_ai_commentary(result, symbol, timeframe, mode)
         payload = {"candles": df.tail(300).assign(datetime=df.datetime.astype(str)).to_dict("records"),
                    "analysis": result, "symbol": symbol, "timeframe": timeframe, "mode": mode,
-                   "timeframe_scans": scans, "updated": datetime.now(timezone.utc).isoformat()}
-        return payload, f"FRESH • {len(df)} completed candles • ANALYSED MODE: {mode} • Updated {datetime.now(timezone.utc).strftime('%H:%M:%S UTC')}", ""
+                   "timeframe_scans": scans, "timeframe_errors": timeframe_errors,
+                   "updated": datetime.now(timezone.utc).isoformat()}
+        status = "FRESH" if not timeframe_errors else "PARTIAL DATA"
+        warning = "" if not timeframe_errors else "Some timeframes are unavailable: " + "; ".join(timeframe_errors)
+        return payload, f"{status} • {len(df)} completed {selected_label} candles • ANALYSED MODE: {mode} • Updated {datetime.now(timezone.utc).strftime('%H:%M:%S UTC')}", html.Div(warning, className="muted") if warning else ""
     except (MarketDataError, Exception) as exc:
         return no_update, "DATA UNAVAILABLE", html.Div(str(exc), className="error")
 
