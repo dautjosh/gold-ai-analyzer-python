@@ -88,7 +88,7 @@ def refresh_market(n, symbol, timeframe, mode):
         selected_label = next(label for label, interval in INTERVALS.items() if interval == timeframe)
         if selected_label == "M5":
             m1 = fetch_candles(symbol, "1min", 500)
-            df = derive_five_minute_candles(m1, 300)
+            df = derive_five_minute_candles(m1, 300, symbol)
         else:
             requested = 500 if selected_label == "M1" else 300
             df = fetch_candles(symbol, timeframe, requested)
@@ -177,7 +177,7 @@ def enrich_research(data):
     frames[selected_label] = selected_frame
     if "M1" in frames:
         try:
-            frames["M5"] = derive_five_minute_candles(frames["M1"], 300)
+            frames["M5"] = derive_five_minute_candles(frames["M1"], 300, symbol)
         except MarketDataError as exc:
             errors["M5"] = f"M5 aggregation unavailable: {exc}"
     else:
@@ -264,8 +264,12 @@ def render_market(data, research_data=None):
         margin={"l":8,"r":8,"t":12,"b":8}, xaxis_rangeslider_visible=False, legend={"orientation":"h","y":1.08},
         hovermode="x unified")
     price = f"{a.get('last_price', x.close.iloc[-1]):,.2f}"
-    metrics = [metric("LAST PRICE",price,data["symbol"]), metric("RSI 14",f"{a.get('rsi',0):.1f}","Momentum context"),
-        metric("ATR 14",f"{a.get('atr',0):.2f}","Volatility measure"), metric("MARKET BIAS",a["decision"],a.get("market_regime",(a.get("smc") or {}).get("trend","Trend unavailable")) )]
+    rsi_value = a.get("rsi", x.rsi.iloc[-1] if "rsi" in x else None)
+    atr_value = a.get("atr", x.atr.iloc[-1] if "atr" in x else None)
+    rsi_display = f"{rsi_value:.1f}" if rsi_value is not None and pd.notna(rsi_value) else "—"
+    atr_display = f"{atr_value:.2f}" if atr_value is not None and pd.notna(atr_value) else "—"
+    metrics = [metric("LAST PRICE",price,data["symbol"]), metric("RSI 14",rsi_display,"Momentum context"),
+        metric("ATR 14",atr_display,"Volatility measure"), metric("MARKET BIAS",a["decision"],a.get("market_regime",(a.get("smc") or {}).get("trend","Trend unavailable")) )]
     decision = a["decision"]
     colour = "#40d99a" if decision == "BUY" else "#ff718b" if decision == "SELL" else "#f5c96a"
     details = [html.Div([html.Div("PYTHON RESEARCH ENGINE",className="eyebrow"), html.H2(decision,style={"color":colour}),
@@ -351,10 +355,10 @@ def render_market(data, research_data=None):
         html.P("Each timeframe makes its own decision. Other timeframes are context, not permission.", className="muted"),
         html.Div(independent_rows)
     ], className="ai-note"))
-    details.append(html.P("Rule-based analysis • Not independently backtested • No orders are placed.",className="disclaimer"))
+    details.append(html.P("Rule-based analysis • Historical backtest available • Simulated results only • No orders are placed.",className="disclaimer"))
     indicators = html.Ul([html.Li(f"EMA 20: {x.ema20.iloc[-1]:.2f}"),html.Li(f"EMA 50: {x.ema50.iloc[-1]:.2f}"),
-        html.Li(f"EMA 200: {x.ema200.iloc[-1]:.2f}"),html.Li(f"RSI 14: {a.get('rsi',0):.1f}"),
-        html.Li(f"ATR 14: {a.get('atr',0):.2f}"),
+        html.Li(f"EMA 200: {x.ema200.iloc[-1]:.2f}"),html.Li(f"RSI 14: {rsi_display}"),
+        html.Li(f"ATR 14: {atr_display}"),
         html.Li(f"Structure trend: {a.get('market_regime', (a.get('smc') or {}).get('trend','Not confirmed'))}"),
         html.Li(f"Adaptive strategy: {a.get('strategy','WAIT_FOR_CONFIRMATION')}"),
         html.Li(f"Volatility regime: {(a.get('market_context') or {}).get('volatility_regime','Not available')}"),
@@ -446,7 +450,7 @@ def backtest_report():
     try:
         if label=="M5":
             source=fetch_candles(symbol,"1min",1500)
-            frame=derive_five_minute_candles(source,300)
+            frame=derive_five_minute_candles(source,300,symbol)
         else:
             frame=fetch_candles(symbol,interval,600)
         report=run_backtest(frame,label,mode,max_signals=50,warmup=220)

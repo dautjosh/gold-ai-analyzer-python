@@ -12,9 +12,11 @@ This is the independent Python application in `dautjosh/gold-ai-analyzer-python`
 
 ## Accuracy and data-quality controls
 - Rejects malformed/non-finite candles, duplicate timestamps, impossible OHLC ranges, negative volume and future-dated bars.
-- Reports missing time gaps without filling them with synthetic candles. Legitimate session/weekend gaps are not automatically treated as invalid.
+- Reports unexpected gaps during estimated trading hours without filling them with synthetic candles. Gold weekend and daily rollover closures are excluded from missing-bar counts; Bitcoin remains treated as a 24/7 market.
+- During known gold market closures, stale candles are labelled MARKET_CLOSED rather than STALE. Trade levels remain withheld until the market resumes and a fresh completed candle is available.
+- Approximate gold session hours are used for quality diagnostics only; confirm exact broker-specific trading hours with the data provider.
 - Reports last-candle age and blocks new trade levels when the latest candle is stale for its timeframe.
-- Shows data-quality state, bar count and gap diagnostics in the dashboard.
+- Shows data-quality state, bar count and gap diagnostics in the dashboard. Indicators remain visible as historical context when freshness checks prevent new trade levels; unavailable values display as a dash, never a fabricated zero.
 - RSI handles zero-loss and flat-market cases correctly.
 - Trade levels must pass directional entry/stop/target geometry checks before they can be shown.
 - H4 and M5 aggregation require complete source-candle groups.
