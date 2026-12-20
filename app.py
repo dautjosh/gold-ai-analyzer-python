@@ -13,7 +13,7 @@ from market_data import fetch_candles, derive_five_minute_candles, MarketDataErr
 from analysis_engine import add_indicators
 from research_engine import build_research
 from multi_timeframe import INTERVALS, read_timeframe
-from ai_research import add_ai_commentary
+from ai_research import add_ai_commentary, attach_trade_reading
 from session_engine import build_session_context
 from news_context import fetch_market_news
 
@@ -70,7 +70,8 @@ app.layout = html.Div([
         ], className="two-col"),
         html.Footer(["GOLD AI ANALYZER • PYTHON EDITION", html.Span("Analysis only • No automated trade execution")])
     ], className="container"),
-    dcc.Store(id="market-store")
+    dcc.Store(id="market-store"),
+    dcc.Store(id="research-store")
 ], className="app-shell")
 
 
@@ -92,7 +93,7 @@ def refresh_market(n, symbol, timeframe, mode):
             except Exception as exc:
                 return label, None, f"{label} ({provider_interval}) data request failed: {exc}"
 
-        with ThreadPoolExecutor(max_workers=3) as pool:
+        with ThreadPoolExecutor(max_workers=min(6, len(items))) as pool:
             outcomes = list(pool.map(fetch_named, items))
         scan_frames = {label: frame for label, frame, error in outcomes if frame is not None}
         timeframe_errors = {label: error for label, frame, error in outcomes if error}
@@ -108,10 +109,13 @@ def refresh_market(n, symbol, timeframe, mode):
             raise MarketDataError(timeframe_errors.get(selected_label, f"{selected_label} data is unavailable."))
         scans = {label: read_timeframe(scan_frames[label], label) for label in scan_frames}
         df = scan_frames[selected_label]
-        timeframe_analyses = {
-            label: build_research(frame, scans, mode, timeframe_label=label)
-            for label, frame in scan_frames.items()
-        }
+        with ThreadPoolExecutor(max_workers=min(6, len(scan_frames))) as pool:
+            labels = list(scan_frames)
+            analyses = list(pool.map(
+                lambda label: build_research(scan_frames[label], scans, mode, timeframe_label=label),
+                labels,
+            ))
+        timeframe_analyses = dict(zip(labels, analyses))
         result = timeframe_analyses[selected_label]
         result["timeframe_scans"] = scans
         result["timeframe_errors"] = timeframe_errors
@@ -121,8 +125,15 @@ def refresh_market(n, symbol, timeframe, mode):
             )
         else:
             result["session_context"] = {"status": "UNAVAILABLE", "note": "M15 candles unavailable; session levels are not calculated."}
-        result["news_context"] = fetch_market_news(symbol)
-        result = add_ai_commentary(result, symbol, timeframe, mode)
+        result["news_context"] = {
+            "status": "LOADING",
+            "provider": "Market research feeds",
+            "window": "Recent headlines",
+            "articles": [],
+            "economic_calendar": {"status": "LOADING", "events": []},
+            "note": "Market analysis is ready. News and AI commentary are loading separately.",
+        }
+        result = attach_trade_reading(result, mode)
         payload = {"candles": df.tail(300).assign(datetime=df.datetime.astype(str)).to_dict("records"),
                    "analysis": result, "symbol": symbol, "timeframe": timeframe, "mode": mode,
                    "timeframe_scans": scans, "timeframe_analyses": timeframe_analyses, "timeframe_errors": timeframe_errors,
@@ -135,12 +146,31 @@ def refresh_market(n, symbol, timeframe, mode):
 
 
 @app.callback(
+    Output("research-store", "data"),
+    Input("market-store", "data"),
+    prevent_initial_call=True,
+)
+def enrich_research(data):
+    if not data:
+        return None
+    result = dict(data.get("analysis") or {})
+    result["news_context"] = fetch_market_news(data.get("symbol", "XAU/USD"))
+    result = add_ai_commentary(
+        result,
+        data.get("symbol", "XAU/USD"),
+        data.get("timeframe", "15min"),
+        data.get("mode", "SCALP"),
+    )
+    return {"updated": data.get("updated"), "analysis": result}
+
+
+@app.callback(
     Output("chart","figure"), Output("metrics","children"), Output("decision-card","children"),
     Output("indicators","children"), Output("patterns","children"),
     Output("session-context","children"), Output("news-context","children"),
-    Input("market-store","data")
+    Input("market-store","data"), Input("research-store","data")
 )
-def render_market(data):
+def render_market(data, research_data=None):
     if not data:
         blank = go.Figure().update_layout(template="plotly_dark", paper_bgcolor=PANEL, plot_bgcolor=PANEL,
             annotations=[{"text":"Tap Refresh analysis to load validated market data","showarrow":False,"font":{"color":MUTED}}])
@@ -156,7 +186,9 @@ def render_market(data):
     df = pd.DataFrame(data["candles"])
     df["datetime"] = pd.to_datetime(df["datetime"])
     x = add_indicators(df)
-    a = data["analysis"]
+    a = dict(data["analysis"])
+    if research_data and research_data.get("updated") == data.get("updated"):
+        a.update(research_data.get("analysis") or {})
     fig = go.Figure()
     fig.add_trace(go.Candlestick(x=x.datetime, open=x.open, high=x.high, low=x.low, close=x.close, name="Price"))
     for col, name in [("ema20","EMA 20"),("ema50","EMA 50"),("ema200","EMA 200")]:
