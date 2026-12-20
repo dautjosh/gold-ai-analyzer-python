@@ -1,6 +1,7 @@
 """Small SQLite forward-outcome journal; records research signals, never broker orders."""
 from __future__ import annotations
-import json, os, sqlite3
+import os, sqlite3
+import pandas as pd
 from datetime import datetime, timezone
 
 DB_PATH=os.getenv("FORWARD_JOURNAL_PATH","/tmp/gold_ai_forward_journal.sqlite3")
@@ -33,8 +34,10 @@ def update_outcomes(symbol: str, timeframe: str, candles) -> int:
         rows=conn.execute("SELECT signal_id,side,stop,target FROM signals WHERE symbol=? AND timeframe=? AND status='OPEN'",(symbol,timeframe)).fetchall()
         for signal_id,side,stop,target in rows:
             outcome=None; exit_price=None
+            signal_time = datetime.fromisoformat(signal_id.split("|")[2].replace("Z", "+00:00"))
             for _,bar in candles.iterrows():
-                if str(bar.datetime) <= signal_id.split("|")[2]: continue
+                bar_time = pd.Timestamp(bar.datetime).to_pydatetime()
+                if bar_time <= signal_time: continue
                 stop_hit = float(bar.low)<=stop if side=="BUY" else float(bar.high)>=stop
                 target_hit = float(bar.high)>=target if side=="BUY" else float(bar.low)<=target
                 if stop_hit:
