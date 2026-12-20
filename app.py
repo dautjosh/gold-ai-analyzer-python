@@ -143,6 +143,8 @@ def render_market(data):
     if brain:
         brain_items = [
             html.Li("Strategy assessment: " + brain.get("strategy_view","WAIT_FOR_CONFIRMATION").replace("_"," ")),
+            html.Li("Session reading: " + brain.get("session_assessment","No session assessment supplied.")),
+            html.Li("News reading: " + brain.get("news_assessment","No news assessment supplied.")),
             html.Li("Evidence supporting: " + ("; ".join(brain.get("evidence_for",[])) or "None stated")),
             html.Li("Evidence against: " + ("; ".join(brain.get("evidence_against",[])) or "None stated")),
             html.Li("Next confirmation: " + brain.get("next_confirmation","Not specified")),
