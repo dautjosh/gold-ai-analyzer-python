@@ -332,37 +332,34 @@ def render_market(data, research_data=None):
         html.P("; ".join(q_notes) if q_notes else "OHLC bounds and freshness checks passed for the selected candle series.", className="muted")], className="ai-note"))
     perf = a.get("forward_performance") or performance_summary(data.get("symbol"))
     perf_summary = [
-        html.Div("FORWARD PERFORMANCE", className="eyebrow"),
+        html.Div("LIVE SIGNAL OBSERVATIONS", className="eyebrow"),
         html.Div([
             metric("RECORDED SIGNALS", str(perf.get("total_signals", 0))),
-            metric("OPEN / CLOSED", f"{perf.get('open_signals', 0)} / {perf.get('closed_signals', 0)}"),
-            metric("WINS / LOSSES", f"{perf.get('wins', 0)} / {perf.get('losses', 0)}"),
-            metric("OBSERVED WIN RATE", f"{perf['win_rate_pct']}%" if perf.get("win_rate_pct") is not None else "—",
-                   "Only resolved hypothetical outcomes")
+            metric("ENTRY ZONE TOUCHED", str(perf.get("entry_touched_open", 0) + perf.get("target_touched", 0) + perf.get("stop_touched", 0) + perf.get("ambiguous", 0))),
+            metric("TARGET / STOP TOUCHED", f"{perf.get('target_touched', 0)} / {perf.get('stop_touched', 0)}"),
+            metric("OBSERVED TARGET RATE", f"{perf['observed_target_rate_pct']}%" if perf.get("observed_target_rate_pct") is not None else "—",
+                   "Resolved level touches only")
         ], className="metrics-grid"),
-        html.P("Results are simulated from subsequent completed candles, not broker fills or account returns.", className="muted")
+        html.P(f"Unfilled signals: {perf.get('unfilled_signals', 0)} • Entry touched, still open: {perf.get('entry_touched_open', 0)} • Ambiguous OHLC sequence: {perf.get('ambiguous', 0)} • Legacy simulated records excluded: {perf.get('legacy_unverified', 0)}", className="muted")
     ]
     if perf.get("by_strategy"):
         perf_summary.append(html.H4("BY STRATEGY"))
         for strategy, stats in perf["by_strategy"].items():
+            rate = f"{stats['observed_target_rate_pct']}% target-touch rate" if stats.get("observed_target_rate_pct") is not None else "No resolved observations"
             perf_summary.append(html.Div([
                 html.Strong(strategy.replace("_", " ")),
-                html.P(f"{stats['closed']} closed • {stats['wins']} wins • {stats['losses']} losses • "
-                       f"{stats['win_rate_pct']}% observed win rate", className="muted")
+                html.P(f"{stats['signals']} signals • {stats['targets']} target touches • {stats['stops']} stop touches • {stats['ambiguous']} ambiguous • {rate}", className="muted")
             ], className="session-row"))
     if perf.get("by_timeframe"):
         perf_summary.append(html.H4("BY TIMEFRAME"))
         for tf, stats in perf["by_timeframe"].items():
+            rate = f"{stats['observed_target_rate_pct']}% target-touch rate" if stats.get("observed_target_rate_pct") is not None else "No resolved observations"
             perf_summary.append(html.Div([
                 html.Strong(tf),
-                html.P(f"{stats['closed']} closed • {stats['wins']} wins • {stats['losses']} losses • "
-                       f"{stats['win_rate_pct']}% observed win rate", className="muted")
+                html.P(f"{stats['signals']} signals • {stats['targets']} target touches • {stats['stops']} stop touches • {stats['ambiguous']} ambiguous • {rate}", className="muted")
             ], className="session-row"))
     perf_summary.append(html.P(perf.get("note", ""), className="muted"))
     details.append(html.Div(perf_summary, className="ai-note"))
-    from urllib.parse import quote
-    backtest_url = f"/backtest/report?symbol={quote(data.get('symbol','XAU/USD'))}&timeframe={quote(data.get('selected_label','M15'))}&mode={quote(data.get('mode','SCALP'))}"
-    details.append(html.P([html.A("Open historical backtest report", href=backtest_url, target="_blank")], className="muted"))
     independent_cards = []
     timeframe_order = ["M1", "M5", "M15", "M30", "H1", "H4", "D1"]
     timeframe_analyses = data.get("timeframe_analyses", {})
@@ -409,7 +406,7 @@ def render_market(data, research_data=None):
         html.P("Every timeframe forms its own BUY / SELL / WAIT decision. Higher and lower timeframes provide context but do not veto a valid local setup.", className="muted"),
         html.Div(independent_cards, className="timeframe-grid")
     ], className="ai-note"))
-    details.append(html.P("Rule-based analysis • Historical backtest available • Simulated results only • No orders are placed.",className="disclaimer"))
+    details.append(html.P("Rule-based analysis • Live signals observed against subsequent completed market candles • No broker orders or automated execution.",className="disclaimer"))
     indicators = html.Ul([html.Li(f"EMA 20: {x.ema20.iloc[-1]:.2f}"),html.Li(f"EMA 50: {x.ema50.iloc[-1]:.2f}"),
         html.Li(f"EMA 200: {x.ema200.iloc[-1]:.2f}"),html.Li(f"RSI 14: {rsi_display}"),
         html.Li(f"ATR 14: {atr_display}"),
