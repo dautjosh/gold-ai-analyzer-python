@@ -172,6 +172,7 @@ def enrich_research(data):
         # The selected M1 chart is already present; reuse its exact completed candles.
         selected_frame = pd.DataFrame(data["candles"])
         selected_frame["datetime"] = pd.to_datetime(selected_frame["datetime"], utc=True)
+        selected_frame.attrs["quality"] = (data.get("analysis") or {}).get("data_quality", {})
         frames["M1"] = selected_frame
     if "M1" in frames:
         try:
@@ -438,7 +439,7 @@ def backtest_report():
     mode=request.args.get("mode","SCALP").upper()
     if symbol not in ("XAU/USD","BTC/USD") or label not in INTERVALS or mode not in ("SCALP","SWING"):
         return jsonify({"error":"Unsupported symbol, timeframe or mode."}),400
-    interval=next(key for key,value in INTERVALS.items() if value==label)
+    interval=INTERVALS[label]
     try:
         if label=="M5":
             source=fetch_candles(symbol,"1min",1500)
