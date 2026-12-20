@@ -69,16 +69,70 @@ def _safe_facts(result: dict[str, Any], symbol: str, timeframe: str, mode: str) 
     }
 
 
+
+def _attach_trade_reading(result: dict, mode: str) -> dict:
+    """Create the final user-facing plan from deterministic, validated engine levels."""
+    decision = result.get("decision", "WAIT")
+    required = ("entry_low", "entry_high", "stop_loss", "tp1", "tp2", "tp3")
+    if decision not in ("BUY", "SELL") or any(result.get(key) is None for key in required):
+        missing = result.get("missing_confirmations") or []
+        reason = result.get("reason") or "The available market evidence is not sufficient."
+        return {
+            **result,
+            "trade_reading": {
+                "decision": "WAIT",
+                "status": "NO CONFIRMED TRADE",
+                "mode": mode,
+                "reason": reason,
+                "next_steps": missing or ["Wait for a new completed-candle setup and refresh the analysis."],
+                "entry": None,
+                "entry_low": None,
+                "entry_high": None,
+                "stop_loss": None,
+                "tp1": None,
+                "tp2": None,
+                "tp3": None,
+                "instruction": "Do not open a trade from this reading. Entry, stop-loss and targets are withheld until the deterministic engine confirms a setup.",
+            },
+        }
+
+    low = float(result["entry_low"])
+    high = float(result["entry_high"])
+    entry = (low + high) / 2.0
+    return {
+        **result,
+        "trade_reading": {
+            "decision": decision,
+            "status": "CONDITIONAL TRADE PLAN",
+            "mode": mode,
+            "reason": result.get("reason", "Deterministic setup confirmed."),
+            "entry": round(entry, 2),
+            "entry_low": low,
+            "entry_high": high,
+            "stop_loss": float(result["stop_loss"]),
+            "tp1": float(result["tp1"]),
+            "tp2": float(result["tp2"]),
+            "tp3": float(result["tp3"]),
+            "instruction": (
+                "Use the entry-zone midpoint as a reference, not a market order. "
+                "Consider the setup only if price returns to the zone and the stated "
+                "direction remains supported by completed-candle evidence. Do not chase "
+                "price outside the zone; reassess after the next completed candle."
+            ),
+        },
+    }
+
+
 def add_ai_commentary(result: dict, symbol: str, timeframe: str, mode: str) -> dict:
     """Attach structured AI research without allowing it to change engine outputs."""
     api_key = os.getenv("OPENAI_API_KEY", "").strip()
     if not api_key:
-        return {
+        return _attach_trade_reading({
             **result,
             "ai_status": "UNAVAILABLE",
             "ai_commentary": "OpenAI is not configured. Deterministic Python research remains active.",
             "brain_research": None,
-        }
+        }, mode)
 
     facts = _safe_facts(result, symbol, timeframe, mode)
     candidates = {
@@ -147,13 +201,13 @@ def add_ai_commentary(result: dict, symbol: str, timeframe: str, mode: str) -> d
             f"{brain['market_read']} Strategy assessment: "
             f"{brain['strategy_view'].replace('_', ' ')}. {brain['strategy_reason']}"
         )
-        return {
+        return _attach_trade_reading({
             **result,
             "ai_status": "READY",
             "ai_commentary": commentary,
             "brain_research": brain,
             "brain_strategy_view": brain["strategy_view"],
-        }
+        }, mode)
     except Exception as exc:
         message = str(exc).lower()
         status = (
@@ -161,7 +215,7 @@ def add_ai_commentary(result: dict, symbol: str, timeframe: str, mode: str) -> d
             if any(token in message for token in ("insufficient_quota", "billing", "credits"))
             else "UNAVAILABLE"
         )
-        return {
+        return _attach_trade_reading({
             **result,
             "ai_status": status,
             "ai_commentary": (
@@ -169,4 +223,4 @@ def add_ai_commentary(result: dict, symbol: str, timeframe: str, mode: str) -> d
                 "remain unchanged; no AI forecast was generated."
             ),
             "brain_research": None,
-        }
+        }, mode)
