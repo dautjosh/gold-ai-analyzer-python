@@ -16,7 +16,10 @@ def run_backtest(frame: pd.DataFrame, timeframe_label: str = "M15", mode: str = 
     stride=max(1, math.ceil((len(x)-warmup)/max_signals))
     trades=[]
     for i in range(warmup, len(x)-1, stride):
-        prefix=x.iloc[:i+1]
+        prefix=x.iloc[:i+1].copy()
+        # Historical prefixes must be judged at their own endpoint, not inherit
+        # the present-day freshness metadata attached to the full live download.
+        prefix.attrs.pop("quality", None)
         result=build_research(prefix, {}, mode, timeframe_label=timeframe_label)
         side=result.get("decision")
         keys=("entry_low","entry_high","stop_loss","tp1")
