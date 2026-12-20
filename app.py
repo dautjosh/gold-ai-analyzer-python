@@ -14,6 +14,8 @@ from analysis_engine import add_indicators
 from research_engine import build_research
 from multi_timeframe import INTERVALS, read_timeframe
 from ai_research import add_ai_commentary
+from session_engine import build_session_context
+from news_context import fetch_market_news
 
 app = Dash(__name__, title="Gold AI Analyzer • Python", suppress_callback_exceptions=True)
 server = app.server
@@ -62,6 +64,10 @@ app.layout = html.Div([
             card([html.Div("TECHNICAL CONTEXT", className="eyebrow"), html.Div(id="indicators")]),
             card([html.Div("CANDLE PATTERNS", className="eyebrow"), html.Div(id="patterns")])
         ], className="two-col"),
+        html.Div([
+            card([html.Div("TRADING SESSIONS & LIQUIDITY", className="eyebrow"), html.Div(id="session-context")]),
+            card([html.Div("TIMELY GOLD / USD NEWS", className="eyebrow"), html.Div(id="news-context")])
+        ], className="two-col"),
         html.Footer(["GOLD AI ANALYZER • PYTHON EDITION", html.Span("Analysis only • No automated trade execution")])
     ], className="container"),
     dcc.Store(id="market-store")
@@ -88,6 +94,10 @@ def refresh_market(n, symbol, timeframe, mode):
         df = scan_frames[selected_label]
         result = build_research(df, scans, mode)
         result["timeframe_scans"] = scans
+        result["session_context"] = build_session_context(
+            scan_frames["M15"], result.get("last_price"), result.get("atr")
+        )
+        result["news_context"] = fetch_market_news(symbol)
         result = add_ai_commentary(result, symbol, timeframe, mode)
         payload = {"candles": df.tail(300).assign(datetime=df.datetime.astype(str)).to_dict("records"),
                    "analysis": result, "symbol": symbol, "timeframe": timeframe, "mode": mode,
@@ -100,6 +110,7 @@ def refresh_market(n, symbol, timeframe, mode):
 @app.callback(
     Output("chart","figure"), Output("metrics","children"), Output("decision-card","children"),
     Output("indicators","children"), Output("patterns","children"),
+    Output("session-context","children"), Output("news-context","children"),
     Input("market-store","data")
 )
 def render_market(data):
@@ -176,7 +187,45 @@ def render_market(data):
         html.Li(f"Fibonacci: {(a.get('fibonacci') or {}).get('retracement_status','Unavailable')}"),
         html.Li('Timeframe scan: ' + ', '.join(k + ' ' + v for k,v in data.get('timeframe_scans',{}).items()))])
     patterns = html.Ul([html.Li(f"{p['name']} • {p['direction']} • {p.get('strength','evidence')}") for p in a.get("patterns",[])]) if a.get("patterns") else html.P("No completed-candle pattern met the current recognition rules.",className="muted")
-    return fig, metrics, card(details), indicators, patterns
+    session_data = a.get("session_context") or {}
+    session_cards = []
+    active = session_data.get("active_sessions", [])
+    session_cards.append(html.P(
+        "Active: " + (", ".join(active).replace("_", " ") if active else "No tracked session currently active"),
+        className="muted"
+    ))
+    if session_data.get("overlaps"):
+        session_cards.append(html.P("Overlap: " + ", ".join(session_data["overlaps"]).replace("_", " / "), className="muted"))
+    for name, item in session_data.get("sessions", {}).items():
+        label = name.replace("_", " ")
+        if item.get("status") in ("ACTIVE", "COMPLETE"):
+            session_cards.append(html.Div([
+                html.Strong(f"{label} • {item['status']}"),
+                html.P(f"High {item['high']:.2f} | Low {item['low']:.2f} • {item['bars']} completed M15 bars")
+            ], className="session-row"))
+        else:
+            session_cards.append(html.P(f"{label}: {item.get('reason', 'Range unavailable')}", className="muted"))
+    for interaction in session_data.get("price_interactions", []):
+        session_cards.append(html.P(
+            f"{interaction['session'].replace('_',' ')}: {interaction['state'].replace('_',' ')}",
+            className="muted"
+        ))
+    session_cards.append(html.P(session_data.get("method", session_data.get("reason", "")), className="muted"))
+
+    news_data = a.get("news_context") or {}
+    news_cards = [
+        html.P(f"{news_data.get('provider', 'News feed')} • {news_data.get('window', 'Recent headlines')} • {news_data.get('status', 'UNAVAILABLE')}", className="muted")
+    ]
+    for article in news_data.get("articles", []):
+        news_cards.append(html.Div([
+            html.A(article["title"], href=article["url"], target="_blank", rel="noopener noreferrer"),
+            html.P(f"{article.get('source', 'Source unavailable')} • Seen by GDELT: {article.get('seen_at_utc') or 'Time unavailable'}", className="muted")
+        ], className="news-row"))
+    if not news_data.get("articles"):
+        news_cards.append(html.P(news_data.get("error", "No matching headlines were returned. Do not infer a news catalyst."), className="muted"))
+    news_cards.append(html.P(news_data.get("timestamp_note", news_data.get("calendar_note", "")), className="muted"))
+    news_cards.append(html.P(news_data.get("calendar_note", "Scheduled economic calendar is not connected."), className="muted"))
+    return fig, metrics, card(details), indicators, patterns, html.Div(session_cards), html.Div(news_cards)
 
 
 @server.get("/health")
