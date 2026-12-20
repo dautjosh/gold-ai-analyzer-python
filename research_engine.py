@@ -32,7 +32,7 @@ def build_research(df, timeframe_scans: dict | None = None, mode: str = "SCALP",
     bull_score=int(bull_pattern)+2*int(bull_sweep)+int(bull_trend)+int(bull_fib)
     bear_score=int(bear_pattern)+2*int(bear_sweep)+int(bear_trend)+int(bear_fib)
     decision="BUY" if bull_score>=2 and bull_score>bear_score else "SELL" if bear_score>=2 and bear_score>bull_score else "WAIT"
-    base={**base_indicators,"decision":decision,"strategy":selection["selected"],"patterns":patterns,"strategy_candidates":selection["candidates"],"smc":smc,"fibonacci":fib,"source":"RULE_BASED_FALLBACK"}
+    base={**base_indicators,"decision":decision,"strategy":selection["selected"],"patterns":patterns,"strategy_candidates":selection["candidates"],"market_context":selection.get("market_context",{}),"smc":smc,"fibonacci":fib,"source":"RULE_BASED_FALLBACK"}
     if decision=="WAIT":
         return {**base,"reason":"Strategy candidate exists, but independent directional evidence is mixed or too weak. Wait for confirmation."}
     # M1 and M5 must pass their own completed-candle continuation or
