@@ -101,6 +101,6 @@ def test_m1_accepts_bullish_ema20_pullback_reclaim():
     assert read_timeframe(frame, "M1") == "BULLISH"
 
 
-def test_timeframe_selector_keeps_m1_and_excludes_m5():
-    assert "M1" in INTERVALS
-    assert "M5" not in INTERVALS
+def test_timeframe_selector_exposes_independent_m1_and_derived_m5():
+    assert INTERVALS["M1"] == "1min"
+    assert INTERVALS["M5"] == "5min"

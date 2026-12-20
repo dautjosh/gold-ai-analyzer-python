@@ -55,6 +55,8 @@ def _safe_facts(result: dict[str, Any], symbol: str, timeframe: str, mode: str) 
         "rsi14": result.get("rsi"),
         "atr14": result.get("atr"),
         "market_regime": result.get("market_regime"),
+        "market_context": result.get("market_context", {}),
+        "data_quality": result.get("data_quality", {}),
         "timeframe_read": result.get("timeframe_read"),
         "timeframe_scans": result.get("timeframe_scans", {}),
         "trading_sessions": result.get("session_context", {}),

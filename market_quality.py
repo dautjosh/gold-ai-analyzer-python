@@ -1,0 +1,81 @@
+"""OHLCV integrity and freshness checks for provider candles."""
+from __future__ import annotations
+
+from datetime import timedelta
+import numpy as np
+import pandas as pd
+
+DURATIONS = {
+    "1min": timedelta(minutes=1), "5min": timedelta(minutes=5),
+    "15min": timedelta(minutes=15), "30min": timedelta(minutes=30),
+    "1h": timedelta(hours=1), "4h": timedelta(hours=4),
+    "1day": timedelta(days=1),
+}
+FRESHNESS_LIMITS = {
+    "1min": timedelta(minutes=20), "5min": timedelta(minutes=30),
+    "15min": timedelta(minutes=60), "30min": timedelta(minutes=90),
+    "1h": timedelta(hours=3), "4h": timedelta(hours=12),
+    "1day": timedelta(days=3),
+}
+
+
+def assess_candles(frame: pd.DataFrame, interval: str, now=None) -> dict:
+    """Return explicit data-quality diagnostics; gaps are reported, not fabricated."""
+    if interval not in DURATIONS:
+        raise ValueError(f"Unsupported quality interval: {interval}")
+    now = pd.Timestamp(now or pd.Timestamp.now(tz="UTC"))
+    if now.tzinfo is None:
+        now = now.tz_localize("UTC")
+    else:
+        now = now.tz_convert("UTC")
+    issues, warnings = [], []
+    required = ["datetime", "open", "high", "low", "close", "volume"]
+    missing = [c for c in required if c not in frame.columns]
+    if missing:
+        issues.append("Missing columns: " + ", ".join(missing))
+        return {"status":"INVALID", "trade_eligible":False, "issues":issues, "warnings":warnings,
+                "bars":0, "latest_candle":None, "age_seconds":None, "gap_count":0}
+    if frame.empty:
+        return {"status":"INVALID", "trade_eligible":False, "issues":["No candles returned."],
+                "warnings":warnings, "bars":0, "latest_candle":None, "age_seconds":None, "gap_count":0}
+
+    x = frame.copy()
+    x["datetime"] = pd.to_datetime(x["datetime"], utc=True, errors="coerce")
+    for col in ("open","high","low","close","volume"):
+        x[col] = pd.to_numeric(x[col], errors="coerce")
+    numeric = x[["open","high","low","close","volume"]].to_numpy(dtype=float)
+    if x["datetime"].isna().any() or not np.isfinite(numeric).all():
+        issues.append("One or more timestamps or OHLCV values are missing or non-finite.")
+    if x["datetime"].duplicated().any():
+        issues.append("Duplicate candle timestamps detected.")
+    if not x["datetime"].is_monotonic_increasing:
+        issues.append("Candle timestamps are not in ascending order.")
+    valid = x.dropna(subset=required)
+    if not valid.empty:
+        bad = ((valid.high < valid[["open","close","low"]].max(axis=1)) |
+               (valid.low > valid[["open","close","high"]].min(axis=1)) |
+               (valid.high < valid.low) | (valid.volume < 0) |
+               (valid[["open","high","low","close"]] <= 0).any(axis=1))
+        if bad.any():
+            issues.append(f"{int(bad.sum())} candle(s) violate OHLC/volume bounds.")
+        future = valid.datetime > now + pd.Timedelta(minutes=2)
+        if future.any():
+            issues.append(f"{int(future.sum())} candle(s) have future timestamps.")
+    ordered = x.dropna(subset=["datetime"]).sort_values("datetime")
+    delta = ordered.datetime.diff().dropna()
+    gap_count = int((delta > pd.Timedelta(DURATIONS[interval]) * 1.5).sum())
+    if gap_count:
+        warnings.append(f"{gap_count} time gap(s) found. Gaps are retained as missing data, never filled with synthetic candles.")
+    latest = ordered.datetime.iloc[-1] if not ordered.empty else None
+    age = max(0.0, (now-latest).total_seconds()) if latest is not None else None
+    stale = age is None or age > FRESHNESS_LIMITS[interval].total_seconds()
+    if stale:
+        warnings.append("Latest completed candle is older than the freshness limit for this timeframe.")
+    status = "INVALID" if issues else "STALE" if stale else "WARN" if warnings else "GOOD"
+    return {
+        "status": status, "trade_eligible": not issues and not stale,
+        "issues": issues, "warnings": warnings, "bars": int(len(frame)),
+        "latest_candle": latest.isoformat() if latest is not None else None,
+        "age_seconds": round(age, 1) if age is not None else None,
+        "gap_count": gap_count, "interval": interval,
+    }

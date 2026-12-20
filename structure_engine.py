@@ -50,5 +50,7 @@ def analyze_structure(df: pd.DataFrame, atr: float) -> dict:
         i=int(idx[-1]); start=max(0,i-10); candidates=x.iloc[start:i]
         opposite=candidates[candidates.close<candidates.open] if event["direction"]=="BULLISH" else candidates[candidates.close>candidates.open]
         if not opposite.empty:
-            b=opposite.iloc[-1]; blocks.append({"direction":event["direction"],"high":float(b.high),"low":float(b.low),"time":str(b.datetime),"mitigated":False})
+            b=opposite.iloc[-1]; blocks.append({"direction":event["direction"],"high":float(b.high),"low":float(b.low),"time":str(b.datetime),
+                           "mitigated":bool((x.low.iloc[i+1:] <= b.high).any()) if event["direction"]=="BULLISH"
+                           else bool((x.high.iloc[i+1:] >= b.low).any())})
     return {"status":"READY","trend":trend,"structure":events[-20:],"fair_value_gaps":gaps[-20:],"order_blocks":blocks[-12:],"liquidity_sweeps":sweeps[-20:],"swing_highs":[p[1] for p in highs[-10:]],"swing_lows":[p[1] for p in lows[-10:]]}

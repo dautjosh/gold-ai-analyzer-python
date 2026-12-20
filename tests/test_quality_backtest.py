@@ -1,0 +1,77 @@
+import pandas as pd
+from market_quality import assess_candles
+from backtest_engine import run_backtest
+
+
+def candles(n=80, start="2026-12-20T08:00:00Z", interval="1min"):
+    freq={"1min":"min","5min":"5min","15min":"15min","30min":"30min","1h":"h","4h":"4h","1day":"D"}[interval]
+    dt=pd.date_range(start,periods=n,freq=freq,tz="UTC")
+    close=[100+i*.1 for i in range(n)]
+    return pd.DataFrame({"datetime":dt,"open":close,"high":[v+.2 for v in close],
+                         "low":[v-.2 for v in close],"close":close,
+                         "volume":[10]*n})
+
+
+def test_quality_accepts_clean_recent_series():
+    df=candles()
+    q=assess_candles(df,"1min",now=pd.Timestamp("2026-12-20T09:20:00Z"))
+    assert q["status"]=="GOOD"
+    assert q["trade_eligible"]
+
+
+def test_quality_rejects_impossible_ohlc():
+    df=candles()
+    df.loc[5,"high"]=df.loc[5,"low"]-.5
+    q=assess_candles(df,"1min",now=pd.Timestamp("2026-12-20T09:20:00Z"))
+    assert q["status"]=="INVALID"
+    assert not q["trade_eligible"]
+
+
+def test_quality_reports_gaps_without_fabricating_bars():
+    df=candles()
+    df=df.drop(index=20).reset_index(drop=True)
+    q=assess_candles(df,"1min",now=pd.Timestamp("2026-12-20T09:20:00Z"))
+    assert q["gap_count"]>=1
+    assert q["trade_eligible"]
+
+
+def test_backtest_requires_sufficient_history():
+    result=run_backtest(candles(100))
+    assert result["status"]=="INSUFFICIENT_HISTORY"
+
+def test_stale_market_data_is_not_trade_eligible():
+    df=candles()
+    q=assess_candles(df,"1min",now=pd.Timestamp("2026-12-20T12:00:00Z"))
+    assert q["status"]=="STALE"
+    assert not q["trade_eligible"]
+
+
+def test_backtest_passes_only_historical_prefix_to_strategy(monkeypatch):
+    import backtest_engine
+    seen=[]
+    def fake_research(prefix, *args, **kwargs):
+        seen.append(len(prefix))
+        return {"decision":"WAIT"}
+    monkeypatch.setattr(backtest_engine,"build_research",fake_research)
+    result=backtest_engine.run_backtest(candles(245),max_signals=2,warmup=220)
+    assert result["status"]=="NO_CLOSED_TRADES"
+    assert seen and seen[0]==221
+    assert max(seen)<245
+
+
+def test_forward_tracker_ignores_signal_candle_for_outcome(tmp_path, monkeypatch):
+    import forward_tracker
+    monkeypatch.setattr(forward_tracker,"DB_PATH",str(tmp_path/"forward.sqlite3"))
+    df=candles(3)
+    signal={"decision":"BUY","strategy":"TREND_PULLBACK","entry_low":99.0,
+            "entry_high":101.0,"stop_loss":98.0,"tp1":102.0}
+    forward_tracker.record_signal("XAU/USD","M1",pd.Timestamp(df.datetime.iloc[0]).isoformat(),signal)
+    # The signal candle itself touches TP, but the later candles do not.
+    df.loc[0,"high"]=103.0
+    df.loc[1,"high"]=101.5
+    df.loc[1,"low"]=100.0
+    df.loc[2,"high"]=101.5
+    df.loc[2,"low"]=100.0
+    assert forward_tracker.update_outcomes("XAU/USD","M1",df)==0
+    summary=forward_tracker.performance_summary("XAU/USD")
+    assert summary["open_signals"]==1

@@ -1,5 +1,6 @@
 """Conservative local research orchestration for the Python edition."""
 from __future__ import annotations
+import math
 from analysis_engine import add_indicators
 from structure_engine import analyze_structure
 from fibonacci_engine import analyze_fibonacci
@@ -8,13 +9,17 @@ from multi_timeframe import read_timeframe
 
 
 def build_research(df, timeframe_scans: dict | None = None, mode: str = "SCALP", timeframe_label: str | None = None) -> dict:
+    quality = dict(getattr(df, "attrs", {}).get("quality") or {})
+    if quality and not quality.get("trade_eligible", False):
+        return {"decision":"WAIT","reason":"Market data is not eligible for a fresh trade: " + "; ".join(quality.get("issues", []) + quality.get("warnings", [])),
+                "strategy":"WAIT_FOR_CONFIRMATION","data_quality":quality,"source":"DATA_QUALITY_GUARD"}
     x=add_indicators(df); last=x.iloc[-1]; atr=float(last.atr)
-    if not atr or atr<=0:
-        return {"decision":"WAIT","reason":"ATR is unavailable; no levels can be calculated.","strategy":"WAIT_FOR_CONFIRMATION","source":"RULE_BASED_FALLBACK"}
-    base_indicators={"rsi":float(last.rsi),"atr":atr,"last_price":float(last.close)}
+    if not math.isfinite(atr) or atr<=0:
+        return {"decision":"WAIT","reason":"ATR is unavailable or invalid; no levels can be calculated.","strategy":"WAIT_FOR_CONFIRMATION","data_quality":quality,"source":"RULE_BASED_FALLBACK"}
+    base_indicators={"rsi":float(last.rsi),"atr":atr,"last_price":float(last.close),"data_quality":quality or {"status":"NOT_ATTACHED","trade_eligible":None}}
     smc=analyze_structure(x,atr); fib=analyze_fibonacci(x,atr); selection=select_strategy(x,atr,smc,fib)
     if selection["selected"]=="WAIT_FOR_CONFIRMATION":
-        return {**base_indicators,"decision":"WAIT","reason":selection["explanation"],"strategy":selection["selected"],"patterns":selection["patterns"],"strategy_candidates":selection["candidates"],"smc":smc,"fibonacci":fib,"source":"RULE_BASED_FALLBACK"}
+        return {**base_indicators,"decision":"WAIT","reason":selection["explanation"],"strategy":selection["selected"],"patterns":selection["patterns"],"strategy_candidates":selection["candidates"],"market_context":selection.get("market_context",{}),"smc":smc,"fibonacci":fib,"source":"RULE_BASED_FALLBACK"}
     patterns=selection["patterns"]
     sweep=smc["liquidity_sweeps"][-1] if smc["liquidity_sweeps"] else None
     bull_pattern=any(p["direction"]=="BULLISH" for p in patterns)
@@ -28,7 +33,7 @@ def build_research(df, timeframe_scans: dict | None = None, mode: str = "SCALP",
     bull_score=int(bull_pattern)+2*int(bull_sweep)+int(bull_trend)+int(bull_fib)
     bear_score=int(bear_pattern)+2*int(bear_sweep)+int(bear_trend)+int(bear_fib)
     decision="BUY" if bull_score>=2 and bull_score>bear_score else "SELL" if bear_score>=2 and bear_score>bull_score else "WAIT"
-    base={**base_indicators,"decision":decision,"strategy":selection["selected"],"patterns":patterns,"strategy_candidates":selection["candidates"],"smc":smc,"fibonacci":fib,"source":"RULE_BASED_FALLBACK"}
+    base={**base_indicators,"decision":decision,"strategy":selection["selected"],"patterns":patterns,"strategy_candidates":selection["candidates"],"market_context":selection.get("market_context",{}),"smc":smc,"fibonacci":fib,"source":"RULE_BASED_FALLBACK"}
     if decision=="WAIT":
         return {**base,"reason":"Strategy candidate exists, but independent directional evidence is mixed or too weak. Wait for confirmation."}
     # M1 and M5 must pass their own completed-candle continuation or
@@ -67,9 +72,14 @@ def build_research(df, timeframe_scans: dict | None = None, mode: str = "SCALP",
     supporting.append("Independent completed-candle setup")
     if len(supporting)<2:
         return {**base,"decision":"WAIT","reason":"Fewer than two independent supporting observations remain."}
-    return {**base,"confidence":min(65,35+7*len(supporting)),"entry_low":round(mid-atr*.08,2),"entry_high":round(mid+atr*.08,2),
-        "stop_loss":round(mid-direction*risk,2),"tp1":round(mid+direction*risk*1.5,2),
-        "tp2":round(mid+direction*risk*2.25,2),"tp3":round(mid+direction*risk*3,2),
+    entry_low=round(mid-atr*.08,2); entry_high=round(mid+atr*.08,2)
+    stop_loss=round(mid-direction*risk,2)
+    targets=[round(mid+direction*risk*m,2) for m in (1.5,2.25,3.0)]
+    geometry_ok = entry_low < entry_high and ((decision=="BUY" and stop_loss < entry_low and targets[0] > entry_high) or (decision=="SELL" and stop_loss > entry_high and targets[0] < entry_low))
+    if not geometry_ok:
+        return {**base,"decision":"WAIT","reason":"Calculated trade levels failed directional risk-geometry validation; no levels are published."}
+    return {**base,"confidence":min(70,35+7*len(supporting)),"entry_low":entry_low,"entry_high":entry_high,
+        "stop_loss":stop_loss,"tp1":targets[0], "tp2":targets[1],"tp3":targets[2],
         "market_regime":smc["trend"],"timeframe_read":confluence_note,"confirmations":supporting,
         "timeframe_confluence":{"aligned":aligned,"opposed":opposed},
         "reason":"Deterministic research from completed candles. Entry is a projected pullback zone, not a live executable quote.",

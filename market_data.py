@@ -5,6 +5,8 @@ import os
 import time
 from datetime import datetime, timedelta, timezone
 
+from market_quality import assess_candles
+
 import pandas as pd
 import requests
 
@@ -68,10 +70,9 @@ def _bars_to_frame(payload: dict) -> pd.DataFrame:
     frame["datetime"] = pd.to_datetime(frame.pop("timestamp_ms"), unit="ms", utc=True, errors="coerce")
     for column in ("open", "high", "low", "close", "volume"):
         if column not in frame:
-            frame[column] = 0
+            frame[column] = float("nan")
         frame[column] = pd.to_numeric(frame[column], errors="coerce")
 
-    frame = frame.dropna(subset=["datetime", "open", "high", "low", "close"])
     return frame[["datetime", "open", "high", "low", "close", "volume"]]
 
 
@@ -99,7 +100,10 @@ def derive_five_minute_candles(source: pd.DataFrame, outputsize: int = 300) -> p
         raise MarketDataError(
             f"Only {len(frame)} completed internally-derived M5 candles are available; at least 50 are required."
         )
-    return frame.tail(int(outputsize)).reset_index(drop=True)
+    frame = frame.tail(int(outputsize)).reset_index(drop=True)
+    quality = assess_candles(frame, "5min")
+    frame.attrs["quality"] = quality
+    return frame
 
 
 def _derive_five_minute(symbol: str, outputsize: int) -> pd.DataFrame:
@@ -179,16 +183,22 @@ def fetch_candles(symbol: str = "XAU/USD", interval: str = "15min", outputsize: 
         raise MarketDataError("SiftingIO returned an unreadable JSON response.") from exc
 
     frame = _bars_to_frame(payload)
-    frame = frame.sort_values("datetime").drop_duplicates("datetime").reset_index(drop=True)
+    frame = frame.sort_values("datetime", na_position="last").reset_index(drop=True)
+    raw_quality = assess_candles(frame, "1h" if interval == "4h" else interval)
+    if raw_quality["status"] == "INVALID":
+        raise MarketDataError("Raw provider candles failed integrity checks: " + "; ".join(raw_quality["issues"]))
 
     # Provider timestamps mark candle opens. Aggregate H4 from hourly OHLCV.
     if interval == "4h":
-        frame = frame.set_index("datetime").resample(
+        grouped = frame.set_index("datetime").resample(
             "4h", origin="epoch", label="left", closed="left"
-        ).agg({
-            "open": "first", "high": "max", "low": "min",
-            "close": "last", "volume": "sum",
-        }).dropna(subset=["open", "high", "low", "close"]).reset_index()
+        ).agg(
+            open=("open", "first"), high=("high", "max"), low=("low", "min"),
+            close=("close", "last"), volume=("volume", "sum"), source_bars=("close", "count"),
+        )
+        frame = grouped.loc[grouped["source_bars"] == 4].drop(columns=["source_bars"]).dropna(
+            subset=["open", "high", "low", "close"]
+        ).reset_index()
 
     # Exclude any still-forming candle.
     now_ts = pd.Timestamp.now(tz="UTC")
@@ -199,5 +209,9 @@ def fetch_candles(symbol: str = "XAU/USD", interval: str = "15min", outputsize: 
         )
 
     frame = frame.tail(int(outputsize)).reset_index(drop=True)
+    quality = assess_candles(frame, interval)
+    if quality["status"] == "INVALID":
+        raise MarketDataError("Market data failed integrity checks: " + "; ".join(quality["issues"]))
+    frame.attrs["quality"] = quality
     _CACHE[cache_key] = (time.monotonic(), frame.copy())
     return frame
