@@ -75,7 +75,7 @@ app.layout = html.Div([
     ], className="container"),
     # Refresh while the dashboard is open so forward observations accumulate
     # without requiring the user to press the manual refresh button.
-    dcc.Interval(id="signal-poll", interval=5 * 60 * 1000, n_intervals=0),
+    dcc.Interval(id="signal-poll", interval=60 * 1000, n_intervals=0),
     dcc.Store(id="market-store"),
     dcc.Store(id="research-store")
 ], className="app-shell")
