@@ -14,7 +14,7 @@ def candles(n=80, start="2026-12-20T08:00:00Z", interval="1min"):
 
 def test_quality_accepts_clean_recent_series():
     df=candles()
-    q=assess_candles(df,"1min",now=pd.Timestamp("2026-12-20T09:20:00Z"))
+    q=assess_candles(df,"1min",now=pd.Timestamp("2026-12-20T09:20:00Z"),symbol="BTC/USD")
     assert q["status"]=="GOOD"
     assert q["trade_eligible"]
 
@@ -30,7 +30,7 @@ def test_quality_rejects_impossible_ohlc():
 def test_quality_reports_gaps_without_fabricating_bars():
     df=candles()
     df=df.drop(index=20).reset_index(drop=True)
-    q=assess_candles(df,"1min",now=pd.Timestamp("2026-12-20T09:20:00Z"))
+    q=assess_candles(df,"1min",now=pd.Timestamp("2026-12-20T09:20:00Z"),symbol="BTC/USD")
     assert q["gap_count"]>=1
     assert q["trade_eligible"]
 
@@ -41,7 +41,7 @@ def test_backtest_requires_sufficient_history():
 
 def test_stale_market_data_is_not_trade_eligible():
     df=candles()
-    q=assess_candles(df,"1min",now=pd.Timestamp("2026-12-20T12:00:00Z"))
+    q=assess_candles(df,"1min",now=pd.Timestamp("2026-12-20T12:00:00Z"),symbol="BTC/USD")
     assert q["status"]=="STALE"
     assert not q["trade_eligible"]
 
@@ -75,3 +75,29 @@ def test_forward_tracker_ignores_signal_candle_for_outcome(tmp_path, monkeypatch
     assert forward_tracker.update_outcomes("XAU/USD","M1",df)==0
     summary=forward_tracker.performance_summary("XAU/USD")
     assert summary["open_signals"]==1
+
+
+
+def test_gold_weekend_closure_is_not_reported_as_stale():
+    df=candles(80,start="2026-12-18T00:00:00Z",interval="15min")
+    q=assess_candles(df,"15min",now=pd.Timestamp("2026-12-20T05:00:00Z"),symbol="XAU/USD")
+    assert q["status"]=="MARKET_CLOSED"
+    assert q["market_closed"]
+    assert not q["trade_eligible"]
+    assert not any("older than the freshness limit" in item for item in q["warnings"])
+
+
+def test_gold_weekend_gap_is_not_counted_as_missing_trading_data():
+    df=pd.DataFrame({
+        "datetime":pd.to_datetime(["2026-12-18T20:00:00Z","2026-12-20T22:00:00Z"]),
+        "open":[100,101],"high":[101,102],"low":[99,100],"close":[100.5,101.5],"volume":[10,10]
+    })
+    q=assess_candles(df,"1h",now=pd.Timestamp("2026-12-20T23:00:00Z"),symbol="XAU/USD")
+    assert q["gap_count"]==0
+
+
+def test_btc_weekend_remains_continuously_tradable():
+    df=candles(80,start="2026-12-18T00:00:00Z",interval="15min")
+    q=assess_candles(df,"15min",now=pd.Timestamp("2026-12-20T05:00:00Z"),symbol="BTC/USD")
+    assert q["status"]=="STALE"
+    assert not q["market_closed"]
