@@ -100,7 +100,11 @@ def refresh_market(n, symbol, timeframe, mode):
             raise MarketDataError(timeframe_errors.get(selected_label, f"{selected_label} data is unavailable."))
         scans = {label: read_timeframe(scan_frames[label], label) for label in scan_frames}
         df = scan_frames[selected_label]
-        result = build_research(df, scans, mode)
+        timeframe_analyses = {
+            label: build_research(frame, scans, mode, timeframe_label=label)
+            for label, frame in scan_frames.items()
+        }
+        result = timeframe_analyses[selected_label]
         result["timeframe_scans"] = scans
         result["timeframe_errors"] = timeframe_errors
         if "M15" in scan_frames:
@@ -113,7 +117,7 @@ def refresh_market(n, symbol, timeframe, mode):
         result = add_ai_commentary(result, symbol, timeframe, mode)
         payload = {"candles": df.tail(300).assign(datetime=df.datetime.astype(str)).to_dict("records"),
                    "analysis": result, "symbol": symbol, "timeframe": timeframe, "mode": mode,
-                   "timeframe_scans": scans, "timeframe_errors": timeframe_errors,
+                   "timeframe_scans": scans, "timeframe_analyses": timeframe_analyses, "timeframe_errors": timeframe_errors,
                    "updated": datetime.now(timezone.utc).isoformat()}
         status = "FRESH" if not timeframe_errors else "PARTIAL DATA"
         warning = "" if not timeframe_errors else "Some timeframes are unavailable: " + "; ".join(timeframe_errors)
@@ -204,6 +208,29 @@ def render_market(data):
         plan.append(html.Ul([html.Li(item) for item in reading.get("next_steps", [])]))
         plan.append(html.P(reading.get("instruction", "No trade levels are available until confirmation."), className="muted"))
     details.append(html.Div(plan, className="trade-reading"))
+    independent_rows = []
+    for label, reading in data.get("timeframe_analyses", {}).items():
+        side = reading.get("decision", "WAIT")
+        if side in ("BUY", "SELL") and reading.get("entry_low") is not None:
+            summary = (f"Entry {reading['entry_low']:.2f}–{reading['entry_high']:.2f} • "
+                       f"SL {reading['stop_loss']:.2f} • TP1 {reading['tp1']:.2f} / "
+                       f"TP2 {reading['tp2']:.2f} / TP3 {reading['tp3']:.2f}")
+        else:
+            summary = reading.get("reason", "Insufficient local evidence.")
+        independent_rows.append(html.Div([
+            html.Strong(f"{label} • {side}"),
+            html.P(summary, className="muted")
+        ], className="session-row"))
+    for label, error in data.get("timeframe_errors", {}).items():
+        independent_rows.append(html.Div([
+            html.Strong(f"{label} • DATA UNAVAILABLE"),
+            html.P(error, className="muted")
+        ], className="session-row"))
+    details.append(html.Div([
+        html.Div("INDEPENDENT TIMEFRAME SETUPS", className="eyebrow"),
+        html.P("Each timeframe makes its own decision. Other timeframes are context, not permission.", className="muted"),
+        html.Div(independent_rows)
+    ], className="ai-note"))
     details.append(html.P("Rule-based analysis • Not independently backtested • No orders are placed.",className="disclaimer"))
     indicators = html.Ul([html.Li(f"EMA 20: {x.ema20.iloc[-1]:.2f}"),html.Li(f"EMA 50: {x.ema50.iloc[-1]:.2f}"),
         html.Li(f"EMA 200: {x.ema200.iloc[-1]:.2f}"),html.Li(f"RSI 14: {a.get('rsi',0):.1f}"),
