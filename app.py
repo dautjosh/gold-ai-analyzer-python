@@ -88,7 +88,9 @@ def refresh_market(n, symbol, timeframe, mode):
         def fetch_named(item):
             label, provider_interval = item
             try:
-                requested = 500 if label == "M1" else 300
+                # A larger M1 history keeps enough genuine candles available
+                # across weekends and session gaps; M5 is derived from this same feed.
+                requested = 2000 if label == "M1" else 300
                 return label, fetch_candles(symbol, provider_interval, requested), None
             except Exception as exc:
                 return label, None, f"{label} ({provider_interval}) data request failed: {exc}"
@@ -103,7 +105,11 @@ def refresh_market(n, symbol, timeframe, mode):
             except MarketDataError as exc:
                 timeframe_errors["M5"] = f"M5 internal aggregation failed: {exc}"
         else:
-            timeframe_errors["M5"] = "M5 internal aggregation unavailable because M1 data is missing."
+            m1_detail = timeframe_errors.get("M1", "M1 provider data was not returned.")
+            timeframe_errors["M5"] = (
+                "M5 internal aggregation unavailable because M1 data is missing. "
+                f"Underlying M1 issue: {m1_detail}"
+            )
         selected_label = next(label for label, interval in INTERVALS.items() if interval == timeframe)
         if selected_label not in scan_frames:
             raise MarketDataError(timeframe_errors.get(selected_label, f"{selected_label} data is unavailable."))
