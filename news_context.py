@@ -135,7 +135,7 @@ def fetch_market_news(symbol: str = "XAU/USD") -> dict:
                 "sort": "DateDesc",
             },
             headers={"User-Agent": "GoldAIAnalyzer/1.0 (market research context)"},
-            timeout=8,
+            timeout=4,
         )
         response.raise_for_status()
         payload = response.json()
