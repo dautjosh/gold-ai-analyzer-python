@@ -260,6 +260,7 @@ def enrich_research(data, poll_count):
             try:
                 result = future.result()
             except Exception:
+                _RESEARCH_COMPLETED[key] = token
                 return no_update
             _RESEARCH_COMPLETED[key] = token
             return result
