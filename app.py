@@ -188,15 +188,31 @@ def _run_enrichment(data):
         errors["M5"] = "M5 aggregation unavailable because M1 data is missing."
 
     scans = dict(data.get("timeframe_scans") or {})
-    scans.update({label: read_timeframe(frame, label) for label, frame in frames.items()})
     analyses = dict(data.get("timeframe_analyses") or {})
+    for label, frame in frames.items():
+        try:
+            scans[label] = read_timeframe(frame, label)
+        except Exception as exc:
+            errors[label] = f"{label} scan failed: {exc}"
 
     def analyze_named(item):
         label, frame = item
-        return label, build_research(frame, scans, mode, timeframe_label=label)
+        try:
+            return label, build_research(frame, scans, mode, timeframe_label=label), None
+        except Exception as exc:
+            return label, None, f"{label} analysis failed: {exc}"
 
-    with ThreadPoolExecutor(max_workers=min(6, max(1, len(frames)))) as pool:
-        analyses.update(dict(pool.map(analyze_named, list(frames.items()))))
+    ready_frames = [(label, frame) for label, frame in frames.items() if label in scans]
+    with ThreadPoolExecutor(max_workers=min(6, max(1, len(ready_frames)))) as pool:
+        for label, analysis, error in pool.map(analyze_named, ready_frames):
+            if analysis is not None:
+                analyses[label] = analysis
+            elif error:
+                errors[label] = error
+
+    for label in INTERVALS:
+        if label not in analyses and label not in errors:
+            errors[label] = f"{label} scan did not return a usable result."
 
     if "M15" in frames:
         session_context = build_session_context(
@@ -259,9 +275,21 @@ def enrich_research(data, poll_count):
             _RESEARCH_JOBS.pop(key, None)
             try:
                 result = future.result()
-            except Exception:
+            except Exception as exc:
                 _RESEARCH_COMPLETED[key] = token
-                return no_update
+                return {
+                    "updated": token,
+                    "analysis": {
+                        "timeframe_errors": {"RESEARCH": f"Background research failed: {exc}"},
+                        "session_context": {"status": "UNAVAILABLE", "note": "Background research failed."},
+                        "news_context": {"status": "UNAVAILABLE", "articles": [], "note": "Background research failed."},
+                        "ai_status": "UNAVAILABLE",
+                        "ai_commentary": "Background research failed; selected-timeframe analysis remains available."
+                    },
+                    "timeframe_scans": {},
+                    "timeframe_analyses": {},
+                    "timeframe_errors": {label: f"Research failed: {exc}" for label in INTERVALS}
+                }
             _RESEARCH_COMPLETED[key] = token
             return result
 
