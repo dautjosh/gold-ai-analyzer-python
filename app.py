@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 from concurrent.futures import ThreadPoolExecutor
+from threading import Lock
 from datetime import datetime, timezone
 
 import pandas as pd
@@ -27,6 +28,13 @@ BG = "#080d18"
 PANEL = "#111a2b"
 MUTED = "#8d9bb2"
 ACCENT = "#a9b8ff"
+
+# Keep long optional research work off the request-handling thread. A short
+# polling callback publishes completed results without blocking chart refresh.
+_RESEARCH_EXECUTOR = ThreadPoolExecutor(max_workers=2)
+_RESEARCH_LOCK = Lock()
+_RESEARCH_JOBS = {}
+_RESEARCH_COMPLETED = {}
 
 
 def card(children, class_name="panel"):
@@ -76,6 +84,7 @@ app.layout = html.Div([
     # Refresh while the dashboard is open so forward observations accumulate
     # without requiring the user to press the manual refresh button.
     dcc.Interval(id="signal-poll", interval=60 * 1000, n_intervals=0),
+    dcc.Interval(id="research-poll", interval=2 * 1000, n_intervals=0),
     dcc.Store(id="market-store"),
     dcc.Store(id="research-store")
 ], className="app-shell")
@@ -140,15 +149,8 @@ def refresh_market(n, poll_count, symbol, timeframe, mode):
         return no_update, "DATA UNAVAILABLE", html.Div(str(exc), className="error")
 
 
-@app.callback(
-    Output("research-store", "data"),
-    Input("market-store", "data"),
-    prevent_initial_call=True,
-)
-def enrich_research(data):
-    """Fetch optional context after the selected chart is already visible."""
-    if not data:
-        return None
+def _run_enrichment(data):
+    """Perform optional multi-timeframe and external research away from Dash workers."""
     result = dict(data.get("analysis") or {})
     symbol = data.get("symbol", "XAU/USD")
     mode = data.get("mode", "SCALP")
@@ -164,7 +166,6 @@ def enrich_research(data):
     def fetch_named(item):
         label, interval = item
         try:
-            # Keep the optional M1 scan modest. M5 is derived from real M1 bars.
             return label, fetch_candles(symbol, interval, 500 if label == "M1" else 300), None
         except Exception as exc:
             return label, None, f"{label} data unavailable: {exc}"
@@ -174,8 +175,6 @@ def enrich_research(data):
     frames.update({label: frame for label, frame, error in outcomes if frame is not None})
     errors.update({label: error for label, frame, error in outcomes if error})
 
-    # Reuse the selected chart's exact completed candles in background analysis
-    # and forward tracking; this avoids another provider request for that interval.
     selected_frame = pd.DataFrame(data["candles"])
     selected_frame["datetime"] = pd.to_datetime(selected_frame["datetime"], utc=True)
     selected_frame.attrs["quality"] = (data.get("analysis") or {}).get("data_quality", {})
@@ -201,8 +200,7 @@ def enrich_research(data):
 
     if "M15" in frames:
         session_context = build_session_context(
-            frames["M15"], float(frames["M15"]["close"].iloc[-1]),
-            result.get("atr"),
+            frames["M15"], float(frames["M15"]["close"].iloc[-1]), result.get("atr")
         )
     else:
         session_context = {"status": "UNAVAILABLE", "note": errors.get("M15", "M15 candles unavailable.")}
@@ -210,18 +208,24 @@ def enrich_research(data):
     result["timeframe_scans"] = scans
     result["timeframe_errors"] = errors
     result["session_context"] = session_context
-    result["news_context"] = fetch_market_news(symbol)
-    # Forward tracking uses only subsequent completed candles; it never sends orders.
+    try:
+        result["news_context"] = fetch_market_news(symbol)
+    except Exception as exc:
+        result["news_context"] = {"status": "UNAVAILABLE", "error": f"News research unavailable: {exc}", "articles": []}
+
     for label, frame in frames.items():
         try:
             update_outcomes(symbol, label, frame)
             candle_time = pd.Timestamp(frame["datetime"].iloc[-1]).isoformat()
             record_signal(symbol, label, candle_time, analyses.get(label, {}))
         except Exception:
-            # A journal write failure must never break market analysis.
             pass
     result["forward_performance"] = performance_summary(symbol)
-    result = add_ai_commentary(result, symbol, data.get("timeframe", "15min"), mode)
+    try:
+        result = add_ai_commentary(result, symbol, data.get("timeframe", "15min"), mode)
+    except Exception:
+        result["ai_status"] = "UNAVAILABLE"
+        result["ai_commentary"] = "Optional AI commentary is unavailable; deterministic analysis remains available."
     return {
         "updated": data.get("updated"),
         "analysis": result,
@@ -230,6 +234,48 @@ def enrich_research(data):
         "timeframe_errors": errors,
     }
 
+
+@app.callback(
+    Output("research-store", "data"),
+    Input("market-store", "data"),
+    Input("research-poll", "n_intervals"),
+    prevent_initial_call=True,
+)
+def enrich_research(data, poll_count):
+    """Queue optional research and publish it only after it has completed."""
+    if not data:
+        return no_update
+    key = f"{data.get('symbol')}|{data.get('timeframe')}"
+    token = data.get("updated")
+    if not token:
+        return no_update
+
+    with _RESEARCH_LOCK:
+        job = _RESEARCH_JOBS.get(key)
+        if job and job[0] == token:
+            future = job[1]
+            if not future.done():
+                return no_update
+            _RESEARCH_JOBS.pop(key, None)
+            try:
+                result = future.result()
+            except Exception:
+                _RESEARCH_COMPLETED[key] = token
+                return no_update
+            _RESEARCH_COMPLETED[key] = token
+            return result
+
+        if job and not job[1].done():
+            # Do not start a second expensive cycle while one is still running.
+            return no_update
+        if job and job[1].done():
+            _RESEARCH_JOBS.pop(key, None)
+
+        if _RESEARCH_COMPLETED.get(key) == token:
+            return no_update
+        future = _RESEARCH_EXECUTOR.submit(_run_enrichment, dict(data))
+        _RESEARCH_JOBS[key] = (token, future)
+    return no_update
 
 @app.callback(
     Output("chart","figure"), Output("metrics","children"), Output("decision-card","children"),
