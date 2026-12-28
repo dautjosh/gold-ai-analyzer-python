@@ -58,3 +58,35 @@ def test_reports_candle_open_and_expected_close_separately():
     assert result["latest_candle_open"] == "2026-12-28T14:00:00+00:00"
     assert result["expected_candle_close"] == "2026-12-28T14:15:00+00:00"
     assert result["age_seconds"] == 300.0
+
+
+
+def test_old_historical_gap_is_warning_but_does_not_block_fresh_candles():
+    frame = _frame([
+        "2026-12-28T04:00:00Z",
+        "2026-12-28T04:30:00Z",
+        "2026-12-28T14:00:00Z",
+        "2026-12-28T14:15:00Z",
+        "2026-12-28T14:30:00Z",
+    ])
+    result = assess_candles(
+        frame, "15min", now="2026-12-28T15:00:00Z", symbol="XAU/USD"
+    )
+
+    assert result["gap_count"] == 1
+    assert result["recent_gap_count"] == 0
+    assert result["trade_eligible"] is True
+
+
+def test_recent_gap_still_blocks_fresh_trade_levels():
+    frame = _frame([
+        "2026-12-28T14:00:00Z",
+        "2026-12-28T14:30:00Z",
+        "2026-12-28T14:45:00Z",
+    ])
+    result = assess_candles(
+        frame, "15min", now="2026-12-28T15:00:00Z", symbol="XAU/USD"
+    )
+
+    assert result["recent_gap_count"] == 1
+    assert result["trade_eligible"] is False

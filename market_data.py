@@ -186,8 +186,11 @@ def derive_weekly_candles(daily: pd.DataFrame, outputsize: int = 100, symbol: st
     if daily is None or daily.empty:
         raise MarketDataError("Weekly candles require real completed daily candles.")
     daily_quality = dict(getattr(daily, "attrs", {}).get("quality") or {})
-    if daily_quality.get("issues") or daily_quality.get("gap_count", 0):
-        raise MarketDataError("Weekly aggregation blocked because the daily source has integrity issues or missing candles.")
+    if daily_quality.get("issues"):
+        raise MarketDataError("Weekly aggregation blocked because the daily source has malformed or invalid candle data.")
+    # Do not reject all weekly history because of older daily gaps. Each week
+    # below is independently admitted only when all expected source sessions
+    # are present; incomplete weeks are omitted, never filled or interpolated.
     x = daily.copy()
     x["datetime"] = pd.to_datetime(x["datetime"], utc=True)
     x["week_start"] = x["datetime"].dt.to_period("W-SUN").dt.start_time.dt.tz_localize("UTC")

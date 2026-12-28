@@ -121,6 +121,13 @@ def assess_candles(frame: pd.DataFrame, interval: str, now=None, symbol: str = "
                 "missing_opens": [stamp.isoformat() for stamp in pair_missing[:12]],
             })
     missing_candle_count=len(missing_candle_opens)
+    # Historical gaps remain visible as warnings, but only recent gaps block
+    # fresh trade permission. This prevents an old holiday/provider outage from
+    # disabling an otherwise current chart indefinitely.
+    recent_cutoff = now - max(FRESHNESS_LIMITS[interval] * 2, step * 3)
+    recent_gap_count = sum(
+        pd.Timestamp(stamp) >= recent_cutoff for stamp in missing_candle_opens
+    )
     if gap_count:
         preview=", ".join(stamp.isoformat() for stamp in missing_candle_opens[:5])
         suffix=" ..." if missing_candle_count>5 else ""
@@ -157,14 +164,15 @@ def assess_candles(frame: pd.DataFrame, interval: str, now=None, symbol: str = "
 
     status="INVALID" if issues else "MARKET_CLOSED" if market_closed else "STALE" if stale else "WARN" if warnings else "GOOD"
     # An unexplained intraday gap is acceptable for context, but not for fresh trade levels.
-    trade_eligible = not issues and not stale and not market_closed and gap_count == 0
+    trade_eligible = not issues and not stale and not market_closed and recent_gap_count == 0
     return {"status":status,"trade_eligible":trade_eligible,
             "issues":issues,"warnings":warnings,"bars":int(len(frame)),
             "latest_candle":latest.isoformat() if latest is not None else None,
             "latest_candle_open":latest.isoformat() if latest is not None else None,
             "expected_candle_close":candle_close.isoformat() if candle_close is not None else None,
             "age_seconds":round(age,1) if age is not None else None,
-            "gap_count":gap_count,"missing_candle_count":missing_candle_count,
+            "gap_count":gap_count,"recent_gap_count":recent_gap_count,
+            "missing_candle_count":missing_candle_count,
             "gap_details":gap_details[:20],
             "missing_candle_opens":[stamp.isoformat() for stamp in missing_candle_opens[:50]],
             "interval":interval,"symbol":symbol,"market_closed":market_closed}
