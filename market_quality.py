@@ -10,13 +10,13 @@ DURATIONS = {
     "1min": timedelta(minutes=1), "5min": timedelta(minutes=5),
     "15min": timedelta(minutes=15), "30min": timedelta(minutes=30),
     "1h": timedelta(hours=1), "4h": timedelta(hours=4),
-    "1day": timedelta(days=1),
+    "1day": timedelta(days=1), "1week": timedelta(days=7),
 }
 FRESHNESS_LIMITS = {
     "1min": timedelta(minutes=20), "5min": timedelta(minutes=30),
     "15min": timedelta(minutes=60), "30min": timedelta(minutes=90),
     "1h": timedelta(hours=3), "4h": timedelta(hours=12),
-    "1day": timedelta(days=3),
+    "1day": timedelta(days=3), "1week": timedelta(days=10),
 }
 GOLD_WEEKEND_GRACE = timedelta(hours=72)
 
