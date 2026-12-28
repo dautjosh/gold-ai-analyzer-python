@@ -66,7 +66,9 @@ app.layout = html.Div([
                 dcc.Dropdown(id="mode", options=[{"label":"Scalping","value":"SCALP"},{"label":"Swing","value":"SWING"}], value="SCALP", clearable=False),
                 html.Button("Refresh analysis", id="refresh", n_clicks=0)
             ], className="controls"),
-            html.Div(id="feed-status", className="feed-status")
+            html.Div(id="feed-status", className="feed-status"),
+            html.Div(id="live-quote", className="live-quote-panel",
+                     children="Connecting to live market quote…")
         ]),
         html.Div(id="error-box"),
         html.Div(id="metrics", className="metrics-grid"),
@@ -88,6 +90,9 @@ app.layout = html.Div([
     # without requiring the user to press the manual refresh button.
     dcc.Interval(id="signal-poll", interval=60 * 1000, n_intervals=0),
     dcc.Interval(id="research-poll", interval=2 * 1000, n_intervals=0),
+    # Independent lightweight quote polling: 10 seconds = 6 requests/minute,
+    # below the provider's stated 8/minute limit.
+    dcc.Interval(id="quote-poll", interval=10 * 1000, n_intervals=0),
     dcc.Store(id="market-store"),
     dcc.Store(id="research-store")
 ], className="app-shell")
@@ -154,6 +159,41 @@ def refresh_market(n, poll_count, symbol, timeframe, mode):
         return payload, status, ""
     except Exception as exc:
         return no_update, "DATA UNAVAILABLE", html.Div(str(exc), className="error")
+
+
+@app.callback(
+    Output("live-quote", "children"),
+    Input("symbol", "value"),
+    Input("quote-poll", "n_intervals"),
+)
+def refresh_live_quote(symbol, _poll_count):
+    """Publish the live quote independently of candle and strategy research."""
+    quote = fetch_live_quote(symbol)
+    status = quote.get("status", "UNAVAILABLE")
+    if quote.get("bid") is None:
+        return html.Div([
+            html.Div("LIVE MARKET PRICE", className="eyebrow"),
+            html.Strong("QUOTE UNAVAILABLE"),
+            html.P(quote.get("reason", "Waiting for a valid provider quote."), className="muted"),
+        ])
+    stamp = quote.get("timestamp") or "timestamp unavailable"
+    age = quote.get("age_seconds")
+    age_text = f"{age:.1f}s old" if age is not None else "age unavailable"
+    return html.Div([
+        html.Div([
+            html.Div("LIVE MARKET PRICE • SIFTINGIO", className="eyebrow"),
+            html.Span(status, className="quote-status " + status.lower()),
+        ], className="quote-heading"),
+        html.Div([
+            html.Div([html.Div("BID", className="metric-label"),
+                      html.Div(f"{quote['bid']:.4f}", className="quote-price")]),
+            html.Div([html.Div("ASK", className="metric-label"),
+                      html.Div(f"{quote['ask']:.4f}", className="quote-price")]),
+            html.Div([html.Div("SPREAD", className="metric-label"),
+                      html.Div(f"{quote['spread']:.4f}", className="quote-price")]),
+        ], className="quote-values"),
+        html.P(f"Quote time (UTC): {stamp} • {age_text} • Updates independently every 10 seconds. Not a broker MT5 quote.", className="muted"),
+    ], className="live-quote-inner")
 
 
 def _run_enrichment(data):
