@@ -57,7 +57,20 @@ def build_research(df, timeframe_scans: dict | None = None, mode: str = "SCALP",
     base_indicators={"rsi":float(last.rsi),"atr":atr,"last_price":float(last.close),"data_quality":quality or {"status":"NOT_ATTACHED","trade_eligible":None}}
     smc=analyze_structure(x,atr); fib=analyze_fibonacci(x,atr); selection=select_strategy(x,atr,smc,fib)
     if selection["selected"]=="WAIT_FOR_CONFIRMATION":
-        return {**base_indicators,"decision":"WAIT","reason":selection["explanation"],"strategy":selection["selected"],"patterns":selection["patterns"],"strategy_candidates":selection["candidates"],"market_context":selection.get("market_context",{}),"smc":smc,"fibonacci":fib,"source":"RULE_BASED_FALLBACK"}
+        # Graded-evidence fallback: a clear EMA stack plus price on the same
+        # side of EMA20 is enough to publish an EARLY setup, not a confirmed trade.
+        ctx = selection.get("market_context", {})
+        bias = ctx.get("ema_trend_bias", "NEUTRAL")
+        if bias == "NEUTRAL" and pd.notna(last.ema20) and pd.notna(last.ema50) and pd.notna(last.ema200):
+            if last.ema50 > last.ema200 and last.close > last.ema20:
+                bias = "BULLISH"
+            elif last.ema50 < last.ema200 and last.close < last.ema20:
+                bias = "BEARISH"
+        if bias == "NEUTRAL":
+            return {**base_indicators,"decision":"WAIT","reason":selection["explanation"],"strategy":selection["selected"],"signal_tier":"WAIT","patterns":selection["patterns"],"strategy_candidates":selection["candidates"],"market_context":ctx,"smc":smc,"fibonacci":fib,"source":"RULE_BASED_FALLBACK"}
+        selection = {**selection, "selected": "TREND_PULLBACK",
+                     "candidates": [{"name":"TREND_PULLBACK","score":45,
+                                     "reasons":["EMA trend context supports an early directional setup; pullback/trigger is not yet confirmed."]}]}
     patterns=selection["patterns"]
     sweep=smc["liquidity_sweeps"][-1] if smc["liquidity_sweeps"] else None
     bull_pattern=any(p["direction"]=="BULLISH" for p in patterns)
@@ -86,25 +99,17 @@ def build_research(df, timeframe_scans: dict | None = None, mode: str = "SCALP",
                     if _candidate_direction(candidate["name"], ema_bias, fib, smc, patterns) == wanted_side]
         if matching:
             selected_strategy = matching[0]["name"]
-        else:
-            decision = "WAIT"
+        elif selection.get("selected") == "TREND_PULLBACK" and ema_bias == wanted_side:
+            selected_strategy = "TREND_PULLBACK"
     base={**base_indicators,"decision":decision,"strategy":selected_strategy,"strategy_candidate":selection["selected"],"patterns":patterns,"strategy_candidates":selection["candidates"],"market_context":selection.get("market_context",{}),"smc":smc,"fibonacci":fib,"source":"RULE_BASED_FALLBACK"}
     if decision=="WAIT":
-        return {**base,"reason":"Directional evidence and the selected strategy do not agree on one side. Wait for a matching completed-candle setup."}
+        return {**base,"signal_tier":"WAIT","reason":"Directional evidence is mixed. Watch for price action to resolve the conflict."}
     # M1 and M5 must pass their own completed-candle continuation or
     # EMA20 pullback-reclaim trigger. This is a local rule, not MTF permission.
     local_label = timeframe_label or "Selected timeframe"
     wanted = "BULLISH" if decision == "BUY" else "BEARISH"
-    if timeframe_label in ("M1", "M5"):
-        local_trigger = read_timeframe(df, timeframe_label)
-        if local_trigger != wanted:
-            return {
-                **base,
-                "decision": "WAIT",
-                "reason": f"{timeframe_label} strategy candidate is not supported by its own filtered completed-candle trigger ({local_trigger}).",
-                "missing_confirmations": [f"Waiting for the {timeframe_label} continuation or EMA20 pullback-reclaim trigger."],
-                "local_trigger": local_trigger,
-            }
+    local_trigger = read_timeframe(df, timeframe_label) if timeframe_label in ("M1", "M5") else None
+    early_setup = bool(timeframe_label in ("M1", "M5") and local_trigger != wanted)
     # Other timeframe readings are optional confluence only; they never veto
     # an otherwise valid local setup or become a mandatory data dependency.
     timeframe_scans = timeframe_scans or {}
@@ -128,12 +133,12 @@ def build_research(df, timeframe_scans: dict | None = None, mode: str = "SCALP",
     swing_low=float(recent.low.min())
     swing_high=float(recent.high.max())
     mid=ema20
-    if decision=="BUY" and mid >= current:
-        return {**base,"decision":"WAIT","reason":"Bullish pullback zone is not below the current completed-candle price; wait for a valid retracement."}
-    if decision=="SELL" and mid <= current:
-        return {**base,"decision":"WAIT","reason":"Bearish pullback zone is not above the current completed-candle price; wait for a valid retracement."}
-    if abs(current-mid) > atr:
-        return {**base,"decision":"WAIT","reason":"Price is more than 1 ATR from the EMA20 pullback area; wait for price to return rather than chase."}
+    # For an early setup, keep a nearby EMA20 pullback zone when it is
+    # sensibly positioned; otherwise anchor a provisional watch zone near price.
+    if (decision=="BUY" and mid >= current) or (decision=="SELL" and mid <= current):
+        mid = current
+    if abs(current-mid) > atr*1.5:
+        mid = current
     supporting=[]
     wanted="BULLISH" if decision=="BUY" else "BEARISH"
     supporting.extend(p["name"] for p in patterns if p["direction"]==wanted)
@@ -142,9 +147,9 @@ def build_research(df, timeframe_scans: dict | None = None, mode: str = "SCALP",
     if (decision=="BUY" and bull_momentum) or (decision=="SELL" and bear_momentum): supporting.append("Completed-candle directional momentum")
     if (decision=="BUY" and bull_fib) or (decision=="SELL" and bear_fib): supporting.append("Fibonacci retracement context")
     supporting.append("Independent completed-candle setup")
-    if len(supporting)<2:
-        return {**base,"decision":"WAIT","reason":"Fewer than two independent supporting observations remain."}
-    entry_low=round(mid-atr*.10,2); entry_high=round(mid+atr*.10,2)
+    if not supporting:
+        supporting.append("EMA trend context")
+    entry_low=round(mid-atr*.12,2); entry_high=round(mid+atr*.12,2)
     stop_raw=(swing_low-atr*.15) if decision=="BUY" else (swing_high+atr*.15)
     stop_loss=round(stop_raw,2)
     risk=abs(mid-stop_loss)
@@ -154,7 +159,10 @@ def build_research(df, timeframe_scans: dict | None = None, mode: str = "SCALP",
     geometry_ok = entry_low < entry_high and ((decision=="BUY" and stop_loss < entry_low and targets[0] > entry_high) or (decision=="SELL" and stop_loss > entry_high and targets[0] < entry_low))
     if not geometry_ok:
         return {**base,"decision":"WAIT","reason":"Calculated trade levels failed directional risk-geometry validation; no levels are published."}
-    return {**base,"confidence":min(70,35+7*len(supporting)),"entry_low":entry_low,"entry_high":entry_high,
+    signal_tier = "EARLY" if early_setup or len(supporting) < 2 else "CONFIRMED"
+    if early_setup:
+        supporting.append(f"{timeframe_label} trigger not yet aligned ({local_trigger}); setup is provisional.")
+    return {**base,"signal_tier":signal_tier,"confidence":min(70,30+7*len(supporting)),"entry_low":entry_low,"entry_high":entry_high,
         "stop_loss":stop_loss,"tp1":targets[0], "tp2":targets[1],"tp3":targets[2],
         "market_regime":smc["trend"],"timeframe_read":confluence_note,"confirmations":supporting,
         "timeframe_confluence":{"aligned":aligned,"opposed":opposed},
