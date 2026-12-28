@@ -654,10 +654,11 @@ def render_market(data, research_data=None):
             className="muted"))
     stage = top_down.get("stage", top_down.get("authorization", "WAIT"))
     aligned = top_down.get("aligned") or {}
+    aligned_path = aligned.get("path", [])
+    conflicts = aligned.get("conflicts", [])
     stage_note = (
-        "Structure: " + (", ".join(aligned.get("structure", [])) or "waiting")
-        + " • Setup: " + (", ".join(aligned.get("setup", [])) or "waiting")
-        + " • Trigger: " + (", ".join(aligned.get("trigger", [])) or "waiting")
+        "Aligned path: " + (" → ".join(aligned_path) if aligned_path else "waiting for a directional reading")
+        + " • Conflicts: " + (", ".join(conflicts) if conflicts else "none detected")
     )
     details.append(html.Div([
         html.Div("STAGED TOP-DOWN TRADE PERMISSION", className="eyebrow"),
