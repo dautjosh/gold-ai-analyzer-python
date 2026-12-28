@@ -442,9 +442,16 @@ def render_market(data, research_data=None):
     quality = a.get("data_quality") or {}
     q_status = quality.get("status", "NOT REPORTED")
     q_notes = quality.get("issues", []) + quality.get("warnings", [])
-    latest_candle = quality.get("latest_candle")
+    latest_candle = quality.get("latest_candle_open") or quality.get("latest_candle")
+    expected_close = quality.get("expected_candle_close")
     age_seconds = quality.get("age_seconds")
-    age_text = f"{age_seconds/60:.1f} minutes old" if age_seconds is not None else "age unavailable"
+    age_text = f"{age_seconds/60:.1f} minutes after candle close" if age_seconds is not None else "age unavailable"
+    missing_opens = quality.get("missing_candle_opens", [])
+    missing_text = (
+        "Missing candle opens (UTC): " + ", ".join(missing_opens[:5])
+        + (f" • plus {len(missing_opens)-5} more" if len(missing_opens)>5 else "")
+        if missing_opens else "No expected candle opens are missing."
+    )
     quote = data.get("live_quote") or {}
     quote_text = (
         f"SiftingIO live quote: Bid {quote.get('bid', '—')} • Ask {quote.get('ask', '—')} • "
@@ -458,8 +465,9 @@ def render_market(data, research_data=None):
     provider_age_text = f"{provider_age/60:.1f} min old" if provider_age is not None else "age unavailable"
     details.append(html.Div([html.Div("DATA QUALITY", className="eyebrow"),
         html.Strong(f"{q_status} • {quality.get('bars', len(df))} candles • {quality.get('gap_count', 0)} gaps"),
-        html.P(f"Historical source: SiftingIO • Feed symbol: {quality.get('provider_symbol', data.get('symbol','XAU/USD').replace('/',''))} • Latest completed candle (UTC): {latest_candle or 'unavailable'} • Candle age: {age_text}", className="muted"),
+        html.P(f"Historical source: SiftingIO • Feed symbol: {quality.get('provider_symbol', data.get('symbol','XAU/USD').replace('/',''))} • Latest candle OPEN (UTC): {latest_candle or 'unavailable'} • Expected CLOSE (UTC): {expected_close or 'unavailable'} • Age after close: {age_text}", className="muted"),
         html.P(f"Provider snapshot as_of (UTC): {provider_as_of} • Snapshot age: {provider_age_text} • Bars returned: {quality.get('provider_bars_returned', 'unknown')} • Response Date: {quality.get('response_date', 'not supplied')}", className="muted"),
+        html.P(f"Gap events: {quality.get('gap_count', 0)} • Missing expected candles: {quality.get('missing_candle_count', 0)} • {missing_text}", className="muted"),
         html.P(quote_text + " • This is a SiftingIO quote, not a JustMarkets MT5 quote.", className="muted"),
         html.P("; ".join(q_notes) if q_notes else "OHLC bounds and freshness checks passed for the selected candle series.", className="muted")], className="ai-note"))
     perf = a.get("forward_performance") or performance_summary(data.get("symbol"))
@@ -521,8 +529,9 @@ def render_market(data, research_data=None):
                 *levels,
                 html.P(f"Evidence score {scan.get('confidence', '—')}% • not a win probability", className="muted"),
                 html.P(
-                    f"Last completed candle (UTC): {(scan.get('data_quality') or {}).get('latest_candle') or 'timestamp unavailable'} • "
-                    f"Age: {((scan.get('data_quality') or {}).get('age_seconds')/60):.1f} min" 
+                    f"Candle open (UTC): {(scan.get('data_quality') or {}).get('latest_candle_open') or (scan.get('data_quality') or {}).get('latest_candle') or 'timestamp unavailable'} • "
+                    f"Expected close: {(scan.get('data_quality') or {}).get('expected_candle_close') or 'unavailable'} • "
+                    f"Age after close: {((scan.get('data_quality') or {}).get('age_seconds')/60):.1f} min" 
                     if (scan.get('data_quality') or {}).get('age_seconds') is not None
                     else "Candle age unavailable; verify feed freshness.",
                     className="muted"
