@@ -9,6 +9,7 @@ import numpy as np
 from analysis_engine import add_indicators
 
 INTERVALS = {
+    "W1": "1week",
     "D1": "1day",
     "H4": "4h",
     "H1": "1h",
