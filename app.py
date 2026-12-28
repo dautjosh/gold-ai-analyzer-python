@@ -274,6 +274,19 @@ def enrich_research(data, poll_count):
         if job and job[0] == token:
             future = job[1]
             if not future.done():
+                started = _RESEARCH_STARTED.get(key, time.monotonic())
+                if time.monotonic() - started >= RESEARCH_TIMEOUT_SECONDS:
+                    _RESEARCH_COMPLETED[key] = token
+                    return {
+                        "updated": token,
+                        "analysis": {"ai_status":"TIMEOUT",
+                                     "ai_commentary":"Background research exceeded 90 seconds. Refresh to retry; selected-timeframe data remains available."},
+                        "timeframe_scans": {},
+                        "timeframe_analyses": {},
+                        "timeframe_errors": {label: f"{label} research timed out after 90 seconds. Refresh to retry." for label in INTERVALS},
+                        "session_context": {"status":"UNAVAILABLE","note":"Background research timed out."},
+                        "news_context": {"status":"UNAVAILABLE","articles":[],"error":"Research timed out; no news conclusion is available."}
+                    }
                 return no_update
             _RESEARCH_JOBS.pop(key, None)
             _RESEARCH_STARTED.pop(key, None)
