@@ -185,6 +185,9 @@ def derive_weekly_candles(daily: pd.DataFrame, outputsize: int = 100, symbol: st
     """Build W1 candles from complete, genuine daily OHLCV weeks only."""
     if daily is None or daily.empty:
         raise MarketDataError("Weekly candles require real completed daily candles.")
+    daily_quality = dict(getattr(daily, "attrs", {}).get("quality") or {})
+    if daily_quality.get("issues") or daily_quality.get("gap_count", 0):
+        raise MarketDataError("Weekly aggregation blocked because the daily source has integrity issues or missing candles.")
     x = daily.copy()
     x["datetime"] = pd.to_datetime(x["datetime"], utc=True)
     x["week_start"] = x["datetime"].dt.to_period("W-SUN").dt.start_time.dt.tz_localize("UTC")
@@ -195,7 +198,7 @@ def derive_weekly_candles(daily: pd.DataFrame, outputsize: int = 100, symbol: st
     grouped = grouped.loc[grouped["source_bars"] == expected_days].drop(columns=["source_bars"])
     # The weekly candle is usable only after its full calendar week has ended.
     grouped = grouped.loc[grouped.index + pd.Timedelta(days=7) <= pd.Timestamp.now(tz="UTC")]
-    frame = grouped.reset_index().tail(int(outputsize)).reset_index(drop=True)
+    frame = grouped.reset_index().rename(columns={"week_start": "datetime"}).tail(int(outputsize)).reset_index(drop=True)
     if len(frame) < 50:
         raise MarketDataError(f"Only {len(frame)} complete weekly candles are available; at least 50 are required.")
     frame.attrs["quality"] = assess_candles(frame, "1week", symbol=symbol)
