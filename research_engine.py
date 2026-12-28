@@ -9,6 +9,30 @@ from strategy_engine import select_strategy
 from multi_timeframe import read_timeframe
 
 
+def _candidate_direction(name: str, ema_bias: str, fib: dict, smc: dict, patterns: list[dict]) -> str:
+    """Return the direction a named strategy actually represents on this candle set."""
+    if name == "TREND_PULLBACK":
+        if ema_bias in ("BULLISH", "BEARISH"):
+            return ema_bias
+        if fib.get("status") == "READY" and fib.get("direction") in ("BULLISH", "BEARISH"):
+            return fib["direction"]
+        return "NEUTRAL"
+    if name == "LIQUIDITY_SWEEP_REVERSAL":
+        sweep = smc.get("liquidity_sweeps", [])[-1] if smc.get("liquidity_sweeps") else None
+        if sweep and any(p.get("direction") == sweep.get("direction") for p in patterns):
+            return sweep["direction"]
+        return "NEUTRAL"
+    if name in ("BREAKOUT_RETEST", "VOLATILITY_EXPANSION"):
+        breakout = [p for p in patterns if p.get("name") in ("Completed range breakout", "Completed range breakdown")]
+        return breakout[-1].get("direction", "NEUTRAL") if breakout else "NEUTRAL"
+    if name == "RANGE_BOUNDARY_REVERSAL":
+        sweep = smc.get("liquidity_sweeps", [])[-1] if smc.get("liquidity_sweeps") else None
+        if sweep and any(p.get("direction") == sweep.get("direction") for p in patterns):
+            return sweep["direction"]
+        return "NEUTRAL"
+    return "NEUTRAL"
+
+
 def build_research(df, timeframe_scans: dict | None = None, mode: str = "SCALP", timeframe_label: str | None = None) -> dict:
     quality = dict(getattr(df, "attrs", {}).get("quality") or {})
     x=add_indicators(df)
@@ -53,9 +77,20 @@ def build_research(df, timeframe_scans: dict | None = None, mode: str = "SCALP",
     bull_score=int(bull_pattern)+2*int(bull_sweep)+int(bull_trend)+int(bull_fib)+int(bull_momentum)
     bear_score=int(bear_pattern)+2*int(bear_sweep)+int(bear_trend)+int(bear_fib)+int(bear_momentum)
     decision="BUY" if bull_score>=2 and bull_score>bear_score else "SELL" if bear_score>=2 and bear_score>bull_score else "WAIT"
-    base={**base_indicators,"decision":decision,"strategy":selection["selected"],"patterns":patterns,"strategy_candidates":selection["candidates"],"market_context":selection.get("market_context",{}),"smc":smc,"fibonacci":fib,"source":"RULE_BASED_FALLBACK"}
+    # A directional score is not enough: the published strategy must independently
+    # describe the same side. This is applied identically to every timeframe.
+    selected_strategy = "WAIT_FOR_CONFIRMATION"
+    if decision in ("BUY", "SELL"):
+        wanted_side = "BULLISH" if decision == "BUY" else "BEARISH"
+        matching = [candidate for candidate in selection["candidates"]
+                    if _candidate_direction(candidate["name"], ema_bias, fib, smc, patterns) == wanted_side]
+        if matching:
+            selected_strategy = matching[0]["name"]
+        else:
+            decision = "WAIT"
+    base={**base_indicators,"decision":decision,"strategy":selected_strategy,"strategy_candidate":selection["selected"],"patterns":patterns,"strategy_candidates":selection["candidates"],"market_context":selection.get("market_context",{}),"smc":smc,"fibonacci":fib,"source":"RULE_BASED_FALLBACK"}
     if decision=="WAIT":
-        return {**base,"reason":"Strategy candidate exists, but independent directional evidence is mixed or too weak. Wait for confirmation."}
+        return {**base,"reason":"Directional evidence and the selected strategy do not agree on one side. Wait for a matching completed-candle setup."}
     # M1 and M5 must pass their own completed-candle continuation or
     # EMA20 pullback-reclaim trigger. This is a local rule, not MTF permission.
     local_label = timeframe_label or "Selected timeframe"
