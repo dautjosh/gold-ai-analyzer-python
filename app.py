@@ -21,6 +21,7 @@ from news_context import fetch_market_news
 from backtest_engine import run_backtest
 from backtest_report import render_backtest_html
 from forward_tracker import record_signal, update_outcomes, performance_summary
+from mt5_trade_journal import record_closed_trade, trade_summary
 
 app = Dash(__name__, title="Gold AI Analyzer • Python", suppress_callback_exceptions=True)
 server = app.server
@@ -84,6 +85,22 @@ app.layout = html.Div([
             card([html.Div("TRADING SESSIONS & LIQUIDITY", className="eyebrow"), html.Div(id="session-context")]),
             card([html.Div("TIMELY MARKET NEWS & USD CALENDAR", className="eyebrow"), html.Div(id="news-context")])
         ], className="two-col"),
+        card([
+            html.Div("MT5 TRADE JOURNAL", className="eyebrow"),
+            html.P("Record completed trades from your broker. These results stay separate from feed-based signal observations.", className="muted"),
+            html.Div([
+                dcc.Dropdown(id="mt5-journal-timeframe", options=[{"label":v,"value":v} for v in ["M1","M5","M15","M30","H1","H4","D1"]], value="M1", clearable=False),
+                dcc.Dropdown(id="mt5-journal-side", options=[{"label":"BUY","value":"BUY"},{"label":"SELL","value":"SELL"}], value="BUY", clearable=False),
+                dcc.Input(id="mt5-journal-entry", type="number", placeholder="Entry price", min=0, step="any"),
+                dcc.Input(id="mt5-journal-exit", type="number", placeholder="Exit price", min=0, step="any"),
+                dcc.Input(id="mt5-journal-lots", type="number", placeholder="Lot size", min=0, step="any"),
+                dcc.Input(id="mt5-journal-pnl", type="number", placeholder="Realized P&L (USD)", step="any"),
+                dcc.Input(id="mt5-journal-strategy", type="text", placeholder="Analyzer strategy (optional)"),
+                html.Button("Save completed trade", id="mt5-journal-save", n_clicks=0)
+            ], className="controls"),
+            html.Div(id="mt5-journal-status", className="muted"),
+            html.Div(id="mt5-journal-summary")
+        ], class_name="panel"),
         html.Footer(["GOLD AI ANALYZER • PYTHON EDITION", html.Span("Analysis only • No automated trade execution")])
     ], className="container"),
     # Refresh while the dashboard is open so forward observations accumulate
@@ -737,6 +754,49 @@ def forward_performance():
 @server.get("/health")
 def health():
     return jsonify({"status":"ok","application":"Gold AI Analyzer Python Edition","data_validation":"enabled","historical_backtest":"available","forward_tracking":"available"})
+
+
+@app.callback(
+    Output("mt5-journal-status", "children"),
+    Output("mt5-journal-summary", "children"),
+    Input("mt5-journal-save", "n_clicks"),
+    State("mt5-journal-timeframe", "value"),
+    State("mt5-journal-side", "value"),
+    State("mt5-journal-entry", "value"),
+    State("mt5-journal-exit", "value"),
+    State("mt5-journal-lots", "value"),
+    State("mt5-journal-pnl", "value"),
+    State("mt5-journal-strategy", "value"),
+    prevent_initial_call=True,
+)
+def save_mt5_journal_trade(n_clicks, timeframe, side, entry, exit_price, lots, pnl, strategy):
+    if not n_clicks:
+        return no_update, no_update
+    try:
+        if any(value is None for value in (entry, exit_price, lots, pnl)):
+            raise ValueError("Enter entry, exit, lot size and realized P&L after the trade is closed.")
+        record_closed_trade(
+            timeframe=timeframe, side=side, entry_price=entry, exit_price=exit_price,
+            lot_size=lots, realized_pnl=pnl, strategy=strategy or "",
+        )
+        summary = trade_summary("XAU/USD")
+        setup_lines = [
+            html.P(f"{key}: {value['trades']} trades • {value['wins']} wins • Net P&L ${value['net_pnl']:.2f}")
+            for key, value in summary["by_setup"].items()
+        ]
+        summary_view = html.Div([
+            html.Div([
+                metric("CLOSED MT5 TRADES", str(summary["total_trades"])),
+                metric("WIN RATE", f"{summary['win_rate_pct']}%" if summary["win_rate_pct"] is not None else "—"),
+                metric("NET REALIZED P&L", f"${summary['net_pnl']:.2f}"),
+                metric("WINS / LOSSES", f"{summary['wins']} / {summary['losses']}"),
+            ], className="metrics-grid"),
+            *setup_lines,
+            html.P(summary["note"], className="muted"),
+        ])
+        return "Completed MT5 trade saved.", summary_view
+    except Exception as exc:
+        return f"Trade not saved: {exc}", no_update
 
 
 if __name__ == "__main__":
