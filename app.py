@@ -4,6 +4,7 @@ import os
 from concurrent.futures import ThreadPoolExecutor
 from threading import Lock
 from datetime import datetime, timezone
+import time
 
 import pandas as pd
 import plotly.graph_objects as go
@@ -35,6 +36,8 @@ _RESEARCH_EXECUTOR = ThreadPoolExecutor(max_workers=2)
 _RESEARCH_LOCK = Lock()
 _RESEARCH_JOBS = {}
 _RESEARCH_COMPLETED = {}
+_RESEARCH_STARTED = {}
+RESEARCH_TIMEOUT_SECONDS = 90
 
 
 def card(children, class_name="panel"):
@@ -271,8 +274,22 @@ def enrich_research(data, poll_count):
         if job and job[0] == token:
             future = job[1]
             if not future.done():
+                started = _RESEARCH_STARTED.get(key, time.monotonic())
+                if time.monotonic() - started >= RESEARCH_TIMEOUT_SECONDS:
+                    _RESEARCH_COMPLETED[key] = token
+                    return {
+                        "updated": token,
+                        "analysis": {"ai_status":"TIMEOUT",
+                                     "ai_commentary":"Background research exceeded 90 seconds. Refresh to retry; selected-timeframe data remains available."},
+                        "timeframe_scans": {},
+                        "timeframe_analyses": {},
+                        "timeframe_errors": {label: f"{label} research timed out after 90 seconds. Refresh to retry." for label in INTERVALS},
+                        "session_context": {"status":"UNAVAILABLE","note":"Background research timed out."},
+                        "news_context": {"status":"UNAVAILABLE","articles":[],"error":"Research timed out; no news conclusion is available."}
+                    }
                 return no_update
             _RESEARCH_JOBS.pop(key, None)
+            _RESEARCH_STARTED.pop(key, None)
             try:
                 result = future.result()
             except Exception as exc:
@@ -294,7 +311,22 @@ def enrich_research(data, poll_count):
             return result
 
         if job and not job[1].done():
-            # Do not start a second expensive cycle while one is still running.
+            # Do not leave timeframe cards in LOADING indefinitely when a provider
+            # or optional research task stalls. Preserve the running job and report
+            # the timeout; the next refresh can publish a new token after it ends.
+            started = _RESEARCH_STARTED.get(key, time.monotonic())
+            if time.monotonic() - started >= RESEARCH_TIMEOUT_SECONDS:
+                _RESEARCH_COMPLETED[key] = token
+                return {
+                    "updated": token,
+                    "analysis": {"ai_status":"TIMEOUT",
+                                 "ai_commentary":"Background research exceeded 90 seconds. Refresh to retry; selected-timeframe data remains available."},
+                    "timeframe_scans": {},
+                    "timeframe_analyses": {},
+                    "timeframe_errors": {label: f"{label} research timed out after 90 seconds. Refresh to retry." for label in INTERVALS},
+                    "session_context": {"status":"UNAVAILABLE","note":"Background research timed out."},
+                    "news_context": {"status":"UNAVAILABLE","articles":[],"error":"Research timed out; no news conclusion is available."}
+                }
             return no_update
         if job and job[1].done():
             _RESEARCH_JOBS.pop(key, None)
@@ -303,6 +335,7 @@ def enrich_research(data, poll_count):
             return no_update
         future = _RESEARCH_EXECUTOR.submit(_run_enrichment, dict(data))
         _RESEARCH_JOBS[key] = (token, future)
+        _RESEARCH_STARTED[key] = time.monotonic()
     return no_update
 
 @app.callback(
@@ -405,8 +438,12 @@ def render_market(data, research_data=None):
     quality = a.get("data_quality") or {}
     q_status = quality.get("status", "NOT REPORTED")
     q_notes = quality.get("issues", []) + quality.get("warnings", [])
+    latest_candle = quality.get("latest_candle")
+    age_seconds = quality.get("age_seconds")
+    age_text = f"{age_seconds/60:.1f} minutes old" if age_seconds is not None else "age unavailable"
     details.append(html.Div([html.Div("DATA QUALITY", className="eyebrow"),
         html.Strong(f"{q_status} • {quality.get('bars', len(df))} candles • {quality.get('gap_count', 0)} gaps"),
+        html.P(f"Source: SiftingIO • Feed symbol: {data.get('symbol','XAU/USD').replace('/','')} • Latest completed candle (UTC): {latest_candle or 'unavailable'} • {age_text}", className="muted"),
         html.P("; ".join(q_notes) if q_notes else "OHLC bounds and freshness checks passed for the selected candle series.", className="muted")], className="ai-note"))
     perf = a.get("forward_performance") or performance_summary(data.get("symbol"))
     perf_summary = [
@@ -465,7 +502,14 @@ def render_market(data, research_data=None):
                 html.P(f"{scan.get('strategy', 'WAIT_FOR_CONFIRMATION').replace('_', ' ')} • "
                        f"{scan.get('market_regime', 'Regime unavailable')}", className="muted"),
                 *levels,
-                html.P(f"Evidence score {scan.get('confidence', '—')}% • not a win probability", className="muted")
+                html.P(f"Evidence score {scan.get('confidence', '—')}% • not a win probability", className="muted"),
+                html.P(
+                    f"Last completed candle (UTC): {(scan.get('data_quality') or {}).get('latest_candle') or 'timestamp unavailable'} • "
+                    f"Age: {((scan.get('data_quality') or {}).get('age_seconds')/60):.1f} min" 
+                    if (scan.get('data_quality') or {}).get('age_seconds') is not None
+                    else "Candle age unavailable; verify feed freshness.",
+                    className="muted"
+                )
             ], className="timeframe-card"))
         elif label in timeframe_errors:
             independent_cards.append(html.Div([

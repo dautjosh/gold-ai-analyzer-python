@@ -117,7 +117,23 @@ def build_research(df, timeframe_scans: dict | None = None, mode: str = "SCALP",
         f"Optional confluence: {len(aligned)} aligned / {len(opposed)} opposing timeframe readings."
     )
     direction=1 if decision=="BUY" else -1
-    current=float(last.close); mid=current-direction*atr*.2; risk=atr*1.5
+    current=float(last.close)
+    # Anchor pullback entries to EMA20 and structural invalidation to recent completed-candle swing extremes.
+    ema20=float(last.ema20) if pd.notna(last.ema20) else float("nan")
+    if not math.isfinite(ema20):
+        return {**base,"decision":"WAIT","reason":"EMA20 is unavailable; a structure-based pullback entry cannot be calculated."}
+    recent=x.iloc[-13:-1] if len(x) >= 14 else x.iloc[:-1]
+    if recent.empty:
+        return {**base,"decision":"WAIT","reason":"Insufficient completed candles to identify a structural stop."}
+    swing_low=float(recent.low.min())
+    swing_high=float(recent.high.max())
+    mid=ema20
+    if decision=="BUY" and mid >= current:
+        return {**base,"decision":"WAIT","reason":"Bullish pullback zone is not below the current completed-candle price; wait for a valid retracement."}
+    if decision=="SELL" and mid <= current:
+        return {**base,"decision":"WAIT","reason":"Bearish pullback zone is not above the current completed-candle price; wait for a valid retracement."}
+    if abs(current-mid) > atr:
+        return {**base,"decision":"WAIT","reason":"Price is more than 1 ATR from the EMA20 pullback area; wait for price to return rather than chase."}
     supporting=[]
     wanted="BULLISH" if decision=="BUY" else "BEARISH"
     supporting.extend(p["name"] for p in patterns if p["direction"]==wanted)
@@ -128,9 +144,13 @@ def build_research(df, timeframe_scans: dict | None = None, mode: str = "SCALP",
     supporting.append("Independent completed-candle setup")
     if len(supporting)<2:
         return {**base,"decision":"WAIT","reason":"Fewer than two independent supporting observations remain."}
-    entry_low=round(mid-atr*.08,2); entry_high=round(mid+atr*.08,2)
-    stop_loss=round(mid-direction*risk,2)
-    targets=[round(mid+direction*risk*m,2) for m in (1.5,2.25,3.0)]
+    entry_low=round(mid-atr*.10,2); entry_high=round(mid+atr*.10,2)
+    stop_raw=(swing_low-atr*.15) if decision=="BUY" else (swing_high+atr*.15)
+    stop_loss=round(stop_raw,2)
+    risk=abs(mid-stop_loss)
+    if risk <= 0 or risk > atr*3.0:
+        return {**base,"decision":"WAIT","reason":"The nearest structural invalidation level creates an unsuitable stop distance; no trade levels are published."}
+    targets=[round(mid+direction*risk*m,2) for m in (1.5,2.0,3.0)]
     geometry_ok = entry_low < entry_high and ((decision=="BUY" and stop_loss < entry_low and targets[0] > entry_high) or (decision=="SELL" and stop_loss > entry_high and targets[0] < entry_low))
     if not geometry_ok:
         return {**base,"decision":"WAIT","reason":"Calculated trade levels failed directional risk-geometry validation; no levels are published."}
@@ -138,5 +158,5 @@ def build_research(df, timeframe_scans: dict | None = None, mode: str = "SCALP",
         "stop_loss":stop_loss,"tp1":targets[0], "tp2":targets[1],"tp3":targets[2],
         "market_regime":smc["trend"],"timeframe_read":confluence_note,"confirmations":supporting,
         "timeframe_confluence":{"aligned":aligned,"opposed":opposed},
-        "reason":"Deterministic research from completed candles. Entry is a projected pullback zone, not a live executable quote.",
+        "reason":"EMA20 pullback area with a recent-swing structural stop. Levels use SiftingIO candles; they are indicative, not broker Bid/Ask quotes or executable orders.",
         "missing_confirmations":[],"risk_note":"Evidence confidence is not probability of profit. Not independently backtested. No orders are placed."}
