@@ -243,7 +243,8 @@ def _run_enrichment(data):
         except Exception as exc:
             return label, None, f"{label} data unavailable: {exc}"
 
-    with ThreadPoolExecutor(max_workers=min(6, max(1, len(remaining)))) as pool:
+    # Limit concurrent provider requests to reduce HTTP 429 rate-limit responses.
+    with ThreadPoolExecutor(max_workers=min(3, max(1, len(remaining)))) as pool:
         outcomes = list(pool.map(fetch_named, remaining))
     frames.update({label: frame for label, frame, error in outcomes if frame is not None})
     errors.update({label: error for label, frame, error in outcomes if error})
@@ -589,7 +590,6 @@ def render_market(data, research_data=None):
     details.append(html.Div(perf_summary, className="ai-note"))
     independent_cards = []
     top_down = a.get("top_down") or {}
-    top_down_authorized = top_down.get("authorization") == "CONFIRMED"
     timeframe_order = ["W1", "D1", "H4", "H1", "M30", "M15", "M5", "M1"]
     timeframe_analyses = data.get("timeframe_analyses", {})
     timeframe_errors = data.get("timeframe_errors", {})
@@ -598,13 +598,13 @@ def render_market(data, research_data=None):
         if scan:
             side = scan.get("decision", "WAIT")
             side_colour = "#40d99a" if side == "BUY" else "#ff718b" if side == "SELL" else "#f5c96a"
-            display_side = side if top_down_authorized else (f"{side} • LOCAL ONLY" if side in ("BUY", "SELL") else side)
+            display_side = f"{side} • LOCAL ONLY" if side in ("BUY", "SELL") else side
             levels = []
             if side in ("BUY", "SELL") and scan.get("entry_low") is not None:
                 entry_mid = (float(scan["entry_low"]) + float(scan["entry_high"])) / 2
                 risk = abs(entry_mid - float(scan["stop_loss"]))
                 rr = abs(float(scan["tp1"]) - entry_mid) / risk if risk else None
-                level_prefix = "" if top_down_authorized else "PROVISIONAL • NOT AUTHORIZED — "
+                level_prefix = "LOCAL CANDIDATE • NOT FINAL — "
                 levels = [
                     html.P(level_prefix + f"Entry zone  {scan['entry_low']:.2f} – {scan['entry_high']:.2f}"),
                     html.P(level_prefix + f"Stop loss  {scan['stop_loss']:.2f}   •   TP1  {scan['tp1']:.2f}"),
