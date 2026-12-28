@@ -1,9 +1,8 @@
-"""Staged higher-to-lower timeframe research and trade permission."""
+"""Independent timeframe readings with sequential top-down trade permission."""
 from __future__ import annotations
 
 HIERARCHY = ("W1", "D1", "H4", "H1", "M30", "M15", "M5", "M1")
 GROUPS = {
-    "macro": ("W1", "D1"),
     "structure": ("H4", "H1"),
     "setup": ("M30", "M15"),
     "trigger": ("M5", "M1"),
@@ -11,78 +10,89 @@ GROUPS = {
 
 
 def evaluate_top_down(scans: dict, frames: dict, analyses: dict, selected_label: str) -> dict:
-    """Use higher timeframes for direction and lower timeframes for entry timing.
+    """Keep each timeframe independent; use the hierarchy only as a permission check.
 
-    Missing optional lower-timeframe data reduces the stage; it does not erase
-    valid higher-timeframe context. Stale/closed data is already marked
-    UNAVAILABLE by the caller and can never confirm a trade.
+    The first available directional higher timeframe establishes the bias.
+    Missing/neutral readings are skipped, not treated as disagreement. A real
+    opposing reading is shown as a pullback/conflict and blocks final permission
+    only when it occurs on the path down to the selected entry timeframe.
     """
+    weekly = scans.get("W1", "UNAVAILABLE")
+    daily = scans.get("D1", "UNAVAILABLE")
+    if weekly in ("BULLISH", "BEARISH"):
+        direction = weekly
+        anchor = "W1"
+    elif daily in ("BULLISH", "BEARISH"):
+        direction = daily
+        anchor = "D1"
+    else:
+        direction = None
+        anchor = None
+
+    macro_conflict = bool(
+        weekly in ("BULLISH", "BEARISH")
+        and daily in ("BULLISH", "BEARISH")
+        and weekly != daily
+    )
+    if macro_conflict:
+        direction = weekly
+        anchor = "W1"
+
     steps = []
-    macro_values = [scans.get(tf, "UNAVAILABLE") for tf in GROUPS["macro"]]
-    macro_direction = macro_values[0] if macro_values[0] in ("BULLISH", "BEARISH") else None
-    macro_ok = bool(macro_direction and macro_values[1] == macro_direction)
-    if not macro_ok:
-        macro_direction = None
-
-    def count_aligned(labels, direction):
-        return [tf for tf in labels if scans.get(tf) == direction]
-
+    reached_selected = False
+    path_conflicts = []
+    aligned_path = []
+    selected_label = selected_label if selected_label in HIERARCHY else "M15"
     for label in HIERARCHY:
         bias = scans.get(label, "UNAVAILABLE")
         if label == "W1":
-            question, answer = "What is the broad weekly direction?", (
-                "MACRO DIRECTION" if bias in ("BULLISH", "BEARISH") else "NOT ESTABLISHED")
+            question = "What is the broad weekly direction?"
         elif label == "D1":
-            question = "Does the daily chart confirm the weekly direction?"
-            answer = "MACRO ALIGNED" if macro_ok else (
-                "CONFLICT / UNAVAILABLE" if bias != macro_values[0] else "NOT ESTABLISHED")
-        elif label in GROUPS["structure"]:
-            question = "Does this chart support the higher-timeframe structure?"
-            answer = ("STRUCTURE SUPPORT" if macro_direction and bias == macro_direction
-                      else "PULLBACK / CONFLICT" if macro_direction and bias in ("BULLISH", "BEARISH")
-                      else "UNAVAILABLE / DEVELOPING")
-        elif label in GROUPS["setup"]:
-            question = "Is price developing a setup in the macro direction?"
-            answer = ("SETUP SUPPORT" if macro_direction and bias == macro_direction
-                      else "COUNTERTREND PULLBACK" if macro_direction and bias in ("BULLISH", "BEARISH")
-                      else "UNAVAILABLE / DEVELOPING")
+            question = "Does the daily chart support or challenge the weekly direction?"
         else:
-            question = "Has a completed-candle entry trigger appeared in the macro direction?"
-            answer = ("TRIGGER SUPPORT" if macro_direction and bias == macro_direction
-                      else "COUNTERTREND / NO TRIGGER")
+            question = f"Does {label} agree with the direction established above?"
+        if direction is None:
+            answer = "NO HIGHER-TIMEFRAME BIAS"
+        elif bias == "UNAVAILABLE":
+            answer = "DATA UNAVAILABLE — THIS TIMEFRAME IS SKIPPED"
+        elif bias not in ("BULLISH", "BEARISH"):
+            answer = "NEUTRAL — THIS TIMEFRAME IS SKIPPED"
+        elif bias == direction:
+            answer = "ALIGNED"
+            aligned_path.append(label)
+        else:
+            answer = "OPPOSING — POSSIBLE PULLBACK / WAIT FOR RESOLUTION"
+            if label != anchor:
+                path_conflicts.append(label)
         steps.append({"timeframe": label, "bias": bias, "question": question, "answer": answer})
+        if label == selected_label:
+            reached_selected = True
+            break
 
-    structure_aligned = count_aligned(GROUPS["structure"], macro_direction) if macro_direction else []
-    setup_aligned = count_aligned(GROUPS["setup"], macro_direction) if macro_direction else []
-    trigger_aligned = count_aligned(GROUPS["trigger"], macro_direction) if macro_direction else []
     selected = analyses.get(selected_label, {}) or {}
-    expected = "BUY" if macro_direction == "BULLISH" else "SELL" if macro_direction == "BEARISH" else "WAIT"
+    expected = "BUY" if direction == "BULLISH" else "SELL" if direction == "BEARISH" else "WAIT"
     selected_valid = (
         selected.get("decision") == expected
         and selected.get("entry_low") is not None
         and selected.get("stop_loss") is not None
         and selected.get("signal_tier") in ("EARLY", "CONFIRMED")
     )
-    selected_is_trigger = selected_label in GROUPS["trigger"]
-    if not macro_ok:
+    if direction is None:
         stage = "WAIT"
-        reason = "Weekly and daily direction are not aligned or one is unavailable."
-    elif not structure_aligned:
+        reason = "No usable directional reading is available on W1 or D1."
+    elif macro_conflict:
+        stage = "WAIT"
+        reason = "W1 and D1 disagree. Keep both independent readings visible and wait for the daily direction to resolve."
+    elif path_conflicts:
+        stage = "WAIT"
+        reason = "The higher-timeframe bias is established, but " + ", ".join(path_conflicts) + " currently oppose it. Treat these as possible pullbacks; wait for alignment."
+    elif not selected_valid:
         stage = "WATCH"
-        reason = "Weekly/daily bias is established; wait for H4 or H1 structure to support it."
-    elif not setup_aligned:
-        stage = "WATCH"
-        reason = "Higher-timeframe structure supports the bias; wait for an M30 or M15 setup."
-    elif not trigger_aligned:
-        stage = "EARLY"
-        reason = "Macro direction, structure and setup align; a reliable M5/M1 trigger is not yet available."
-    elif not selected_is_trigger or not selected_valid:
-        stage = "EARLY"
-        reason = "A lower-timeframe trigger exists, but the selected timeframe has no matching validated entry levels."
+        reason = f"The higher-timeframe path has no opposing reading through {selected_label}, but {selected_label} has no validated {expected} local setup yet."
     else:
         stage = "CONFIRMED"
-        reason = "Weekly/daily bias, structure, setup and selected lower-timeframe trigger agree."
-
+        reason = f"{selected_label} has a validated {expected} setup and no opposing directional reading was found between {anchor} and {selected_label}."
+    
     levels = {}
     for label in ("W1", "D1", "H4"):
         frame = frames.get(label)
@@ -96,15 +106,20 @@ def evaluate_top_down(scans: dict, frames: dict, analyses: dict, selected_label:
     return {
         "authorization": stage,
         "stage": stage,
-        "direction": macro_direction if stage == "CONFIRMED" else None,
-        "established_direction": macro_direction,
+        "direction": direction if stage == "CONFIRMED" else None,
+        "established_direction": direction,
+        "anchor_timeframe": anchor,
         "summary": f"{stage} — {reason}",
         "steps": steps,
         "key_levels": levels,
-        "aligned": {
-            "structure": structure_aligned,
-            "setup": setup_aligned,
-            "trigger": trigger_aligned,
+        "aligned": {"path": aligned_path, "conflicts": path_conflicts},
+        "independent_readings": {
+            label: {
+                "bias": scans.get(label, "UNAVAILABLE"),
+                "decision": (analyses.get(label) or {}).get("decision", "UNAVAILABLE"),
+                "signal_tier": (analyses.get(label) or {}).get("signal_tier", "UNAVAILABLE"),
+            }
+            for label in HIERARCHY
         },
-        "method": "W1 + D1 set direction → H4/H1 assess structure → M30/M15 assess setup → M5/M1 confirm entry. A missing optional lower timeframe reduces confirmation; it does not cancel valid higher-timeframe research. Only CONFIRMED permits final trade levels.",
+        "method": "Each timeframe is analyzed independently. W1 is the first directional anchor (D1 is a fallback if W1 is unavailable). Then each lower timeframe is checked in order. Neutral/missing readings are skipped; opposing directional readings are flagged as pullbacks/conflicts and prevent permission at the selected timeframe. Only a matching, locally validated selected-timeframe setup with no unresolved conflict above it is CONFIRMED.",
     }
