@@ -92,16 +92,42 @@ def assess_candles(frame: pd.DataFrame, interval: str, now=None, symbol: str = "
             issues.append(f"{int((valid.datetime > now + pd.Timedelta(minutes=2)).sum())} candle(s) have future timestamps.")
 
     ordered=x.dropna(subset=["datetime"]).sort_values("datetime")
-    delta=ordered.datetime.diff().dropna()
-    threshold=pd.Timedelta(DURATIONS[interval])*1.5
+    step=pd.Timedelta(DURATIONS[interval])
     gap_count=0
+    missing_candle_opens=[]
+    gap_details=[]
+    # Check each expected candle-open timestamp against the actual market
+    # schedule. This avoids counting the known daily rollover and weekend
+    # closures as missing bars, while identifying the exact missing opens.
     for i in range(1,len(ordered)):
-        elapsed=_active_elapsed(pd.Timestamp(ordered.datetime.iloc[i-1]),
-                                pd.Timestamp(ordered.datetime.iloc[i]),symbol)
-        if elapsed > threshold:
-            gap_count+=1
+        previous=pd.Timestamp(ordered.datetime.iloc[i-1])
+        current=pd.Timestamp(ordered.datetime.iloc[i])
+        candidate=previous+step
+        pair_missing=[]
+        guard=0
+        while candidate < current and guard < 5000:
+            market_expected = symbol != "XAU/USD" or _gold_market_open(candidate)
+            if market_expected:
+                pair_missing.append(candidate)
+            candidate += step
+            guard += 1
+        if pair_missing:
+            gap_count += 1
+            missing_candle_opens.extend(pair_missing)
+            gap_details.append({
+                "after": previous.isoformat(),
+                "before": current.isoformat(),
+                "missing_count": len(pair_missing),
+                "missing_opens": [stamp.isoformat() for stamp in pair_missing[:12]],
+            })
+    missing_candle_count=len(missing_candle_opens)
     if gap_count:
-        warnings.append(f"{gap_count} unexpected time gap(s) during estimated trading hours. No candles were fabricated.")
+        preview=", ".join(stamp.isoformat() for stamp in missing_candle_opens[:5])
+        suffix=" ..." if missing_candle_count>5 else ""
+        warnings.append(
+            f"{missing_candle_count} expected candle(s) missing across {gap_count} gap(s); "
+            f"first missing open(s): {preview}{suffix}. No candles were fabricated."
+        )
 
     latest=ordered.datetime.iloc[-1] if not ordered.empty else None
     candle_close = latest + pd.Timedelta(DURATIONS[interval]) if latest is not None else None
@@ -135,6 +161,10 @@ def assess_candles(frame: pd.DataFrame, interval: str, now=None, symbol: str = "
     return {"status":status,"trade_eligible":trade_eligible,
             "issues":issues,"warnings":warnings,"bars":int(len(frame)),
             "latest_candle":latest.isoformat() if latest is not None else None,
+            "latest_candle_open":latest.isoformat() if latest is not None else None,
+            "expected_candle_close":candle_close.isoformat() if candle_close is not None else None,
             "age_seconds":round(age,1) if age is not None else None,
-            "gap_count":gap_count,"interval":interval,"symbol":symbol,
-            "market_closed":market_closed}
+            "gap_count":gap_count,"missing_candle_count":missing_candle_count,
+            "gap_details":gap_details[:20],
+            "missing_candle_opens":[stamp.isoformat() for stamp in missing_candle_opens[:50]],
+            "interval":interval,"symbol":symbol,"market_closed":market_closed}
