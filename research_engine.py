@@ -128,6 +128,10 @@ def build_research(df, timeframe_scans: dict | None = None, mode: str = "SCALP",
     swing_low=float(recent.low.min())
     swing_high=float(recent.high.max())
     mid=ema20
+    if decision=="BUY" and mid >= current:
+        return {**base,"decision":"WAIT","reason":"Bullish pullback zone is not below the current completed-candle price; wait for a valid retracement."}
+    if decision=="SELL" and mid <= current:
+        return {**base,"decision":"WAIT","reason":"Bearish pullback zone is not above the current completed-candle price; wait for a valid retracement."}
     if abs(current-mid) > atr:
         return {**base,"decision":"WAIT","reason":"Price is more than 1 ATR from the EMA20 pullback area; wait for price to return rather than chase."}
     supporting=[]
