@@ -198,7 +198,13 @@ def _run_enrichment(data):
     analyses = dict(data.get("timeframe_analyses") or {})
     for label, frame in frames.items():
         try:
-            scans[label] = read_timeframe(frame, label)
+            quality = dict(getattr(frame, "attrs", {}).get("quality") or {})
+            if quality and not quality.get("trade_eligible", False):
+                # Do not publish a directional timeframe bias from candles
+                # already flagged stale, closed, malformed or gap-affected.
+                scans[label] = "UNAVAILABLE"
+            else:
+                scans[label] = read_timeframe(frame, label)
         except Exception as exc:
             errors[label] = f"{label} scan failed: {exc}"
 
