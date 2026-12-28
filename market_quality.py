@@ -130,7 +130,9 @@ def assess_candles(frame: pd.DataFrame, interval: str, now=None, symbol: str = "
         warnings.append("Latest completed candle is older than the freshness limit for this timeframe.")
 
     status="INVALID" if issues else "MARKET_CLOSED" if market_closed else "STALE" if stale else "WARN" if warnings else "GOOD"
-    return {"status":status,"trade_eligible":not issues and not stale and not market_closed,
+    # An unexplained intraday gap is acceptable for context, but not for fresh trade levels.
+    trade_eligible = not issues and not stale and not market_closed and gap_count == 0
+    return {"status":status,"trade_eligible":trade_eligible,
             "issues":issues,"warnings":warnings,"bars":int(len(frame)),
             "latest_candle":latest.isoformat() if latest is not None else None,
             "age_seconds":round(age,1) if age is not None else None,
