@@ -11,7 +11,7 @@ import plotly.graph_objects as go
 from dash import Dash, Input, Output, State, dcc, html, no_update
 from flask import jsonify, request
 
-from market_data import fetch_candles, derive_five_minute_candles, MarketDataError
+from market_data import fetch_candles, derive_five_minute_candles, fetch_live_quote, MarketDataError
 from analysis_engine import add_indicators
 from research_engine import build_research
 from multi_timeframe import INTERVALS, read_timeframe
@@ -132,8 +132,12 @@ def refresh_market(n, poll_count, symbol, timeframe, mode):
             "note": "News and calendar research are loading separately.",
         }
         result = attach_trade_reading(result, mode)
+        # Current quote is displayed separately from completed-candle analysis.
+        # It is a SiftingIO quote, never represented as a JustMarkets MT5 quote.
+        live_quote = fetch_live_quote(symbol)
         updated = datetime.now(timezone.utc).isoformat()
         payload = {
+            "live_quote": live_quote,
             "candles": df.tail(300).assign(datetime=df.datetime.astype(str)).to_dict("records"),
             "analysis": result,
             "symbol": symbol,
@@ -441,9 +445,22 @@ def render_market(data, research_data=None):
     latest_candle = quality.get("latest_candle")
     age_seconds = quality.get("age_seconds")
     age_text = f"{age_seconds/60:.1f} minutes old" if age_seconds is not None else "age unavailable"
+    quote = data.get("live_quote") or {}
+    quote_text = (
+        f"SiftingIO live quote: Bid {quote.get('bid', '—')} • Ask {quote.get('ask', '—')} • "
+        f"Spread {quote.get('spread', '—')} • Quote age {quote.get('age_seconds', '—')} sec • "
+        f"Quote time (UTC): {quote.get('timestamp') or 'unavailable'} • Status: {quote.get('status', 'UNAVAILABLE')}"
+        if quote.get("bid") is not None else
+        f"SiftingIO live quote unavailable: {quote.get('reason', 'No quote returned.')}"
+    )
+    provider_as_of = quality.get("provider_as_of") or "not supplied"
+    provider_age = quality.get("provider_as_of_age_seconds")
+    provider_age_text = f"{provider_age/60:.1f} min old" if provider_age is not None else "age unavailable"
     details.append(html.Div([html.Div("DATA QUALITY", className="eyebrow"),
         html.Strong(f"{q_status} • {quality.get('bars', len(df))} candles • {quality.get('gap_count', 0)} gaps"),
-        html.P(f"Source: SiftingIO • Feed symbol: {data.get('symbol','XAU/USD').replace('/','')} • Latest completed candle (UTC): {latest_candle or 'unavailable'} • {age_text}", className="muted"),
+        html.P(f"Historical source: SiftingIO • Feed symbol: {quality.get('provider_symbol', data.get('symbol','XAU/USD').replace('/',''))} • Latest completed candle (UTC): {latest_candle or 'unavailable'} • Candle age: {age_text}", className="muted"),
+        html.P(f"Provider snapshot as_of (UTC): {provider_as_of} • Snapshot age: {provider_age_text} • Bars returned: {quality.get('provider_bars_returned', 'unknown')} • Response Date: {quality.get('response_date', 'not supplied')}", className="muted"),
+        html.P(quote_text + " • This is a SiftingIO quote, not a JustMarkets MT5 quote.", className="muted"),
         html.P("; ".join(q_notes) if q_notes else "OHLC bounds and freshness checks passed for the selected candle series.", className="muted")], className="ai-note"))
     perf = a.get("forward_performance") or performance_summary(data.get("symbol"))
     perf_summary = [
