@@ -652,10 +652,18 @@ def render_market(data, research_data=None):
         level_rows.append(html.P(
             f"{label} • 20-candle range high {levels['range_high']:.2f} / low {levels['range_low']:.2f} • latest close {levels['latest_close']:.2f}",
             className="muted"))
+    stage = top_down.get("stage", top_down.get("authorization", "WAIT"))
+    aligned = top_down.get("aligned") or {}
+    stage_note = (
+        "Structure: " + (", ".join(aligned.get("structure", [])) or "waiting")
+        + " • Setup: " + (", ".join(aligned.get("setup", [])) or "waiting")
+        + " • Trigger: " + (", ".join(aligned.get("trigger", [])) or "waiting")
+    )
     details.append(html.Div([
-        html.Div("TOP-DOWN TRADE PERMISSION", className="eyebrow"),
-        html.Strong(top_down.get("authorization", "WAIT")),
-        html.P(top_down.get("summary", "Waiting for complete timeframe research."), className="muted"),
+        html.Div("STAGED TOP-DOWN TRADE PERMISSION", className="eyebrow"),
+        html.Strong(stage),
+        html.P(top_down.get("summary", "Waiting for timeframe research."), className="muted"),
+        html.P(stage_note, className="muted"),
         *top_down_rows,
         html.H4("HIGHER-TIMEFRAME KEY LEVELS"),
         *(level_rows or [html.P("Weekly, daily and H4 levels are not available yet.", className="muted")]),
