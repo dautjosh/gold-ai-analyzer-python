@@ -13,7 +13,8 @@ def evaluate_top_down(scans: dict, frames: dict, analyses: dict, selected_label:
             answer = "UNAVAILABLE" if bias == "UNAVAILABLE" or label not in scans else "DEVELOPING"
             blocked = blocked or f"{label}: {answer.lower()} reading; cannot confirm the higher-timeframe direction."
         elif established is None:
-            established, answer = bias, "DIRECTION SET" if label == "W1" else "ALIGNED"
+            answer = "NO WEEKLY DIRECTION"
+            blocked = blocked or "Weekly direction is not established; lower timeframes cannot set the macro bias."
         elif bias == established:
             answer = "ALIGNED"
         else:
