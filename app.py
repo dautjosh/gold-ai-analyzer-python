@@ -146,6 +146,14 @@ def refresh_market(n, poll_count, symbol, timeframe, mode):
         result["ai_status"] = "LOADING"
         result["ai_commentary"] = "Selected-timeframe analysis is ready. Other timeframe research and AI commentary are loading separately."
         result["brain_research"] = None
+        # A local setup is not a trade permission until the complete top-down scan finishes.
+        result["decision"] = "WAIT"
+        result["signal_tier"] = "WAIT"
+        result["reason"] = "Top-down research is loading. No trade is authorized until Weekly through M1 have been checked."
+        for key in ("entry_low", "entry_high", "stop_loss", "tp1", "tp2", "tp3"):
+            result[key] = None
+        result["strategy"] = "WAIT_FOR_TOP_DOWN_CONFIRMATION"
+        result["top_down"] = {"authorization": "LOADING", "summary": result["reason"], "steps": [], "key_levels": {}}
         result["news_context"] = {
             "status": "LOADING",
             "provider": "Market research feeds",
@@ -309,6 +317,7 @@ def _run_enrichment(data):
     result["timeframe_scans"] = scans
     result["timeframe_errors"] = errors
     result["session_context"] = session_context
+    result = attach_trade_reading(result, mode)
     try:
         result["news_context"] = fetch_market_news(symbol)
     except Exception as exc:
