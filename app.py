@@ -588,6 +588,8 @@ def render_market(data, research_data=None):
     perf_summary.append(html.P(perf.get("note", ""), className="muted"))
     details.append(html.Div(perf_summary, className="ai-note"))
     independent_cards = []
+    top_down = a.get("top_down") or {}
+    top_down_authorized = top_down.get("authorization") == "CONFIRMED"
     timeframe_order = ["W1", "D1", "H4", "H1", "M30", "M15", "M5", "M1"]
     timeframe_analyses = data.get("timeframe_analyses", {})
     timeframe_errors = data.get("timeframe_errors", {})
@@ -596,20 +598,22 @@ def render_market(data, research_data=None):
         if scan:
             side = scan.get("decision", "WAIT")
             side_colour = "#40d99a" if side == "BUY" else "#ff718b" if side == "SELL" else "#f5c96a"
+            display_side = side if top_down_authorized else (f"{side} • LOCAL ONLY" if side in ("BUY", "SELL") else side)
             levels = []
             if side in ("BUY", "SELL") and scan.get("entry_low") is not None:
                 entry_mid = (float(scan["entry_low"]) + float(scan["entry_high"])) / 2
                 risk = abs(entry_mid - float(scan["stop_loss"]))
                 rr = abs(float(scan["tp1"]) - entry_mid) / risk if risk else None
+                level_prefix = "" if top_down_authorized else "PROVISIONAL • NOT AUTHORIZED — "
                 levels = [
-                    html.P(f"Entry zone  {scan['entry_low']:.2f} – {scan['entry_high']:.2f}"),
-                    html.P(f"Stop loss  {scan['stop_loss']:.2f}   •   TP1  {scan['tp1']:.2f}"),
-                    html.P(f"TP2  {scan['tp2']:.2f}   •   TP3  {scan['tp3']:.2f}   •   R:R  1:{rr:.2f}" if rr is not None else "Risk/reward unavailable")
+                    html.P(level_prefix + f"Entry zone  {scan['entry_low']:.2f} – {scan['entry_high']:.2f}"),
+                    html.P(level_prefix + f"Stop loss  {scan['stop_loss']:.2f}   •   TP1  {scan['tp1']:.2f}"),
+                    html.P(level_prefix + (f"TP2  {scan['tp2']:.2f}   •   TP3  {scan['tp3']:.2f}   •   R:R  1:{rr:.2f}" if rr is not None else "Risk/reward unavailable"))
                 ]
             else:
                 levels = [html.P(scan.get("reason", "No validated local setup."), className="muted")]
             independent_cards.append(html.Div([
-                html.Div([html.Strong(label), html.Strong(side, style={"color": side_colour})],
+                html.Div([html.Strong(label), html.Strong(display_side, style={"color": side_colour})],
                          className="timeframe-card-head"),
                 html.P(f"{scan.get('strategy', 'WAIT_FOR_CONFIRMATION').replace('_', ' ')} • "
                        f"{scan.get('market_regime', 'Regime unavailable')}", className="muted"),
@@ -636,7 +640,6 @@ def render_market(data, research_data=None):
                          className="timeframe-card-head"),
                 html.P("Independent scan has not returned yet.", className="muted")
             ], className="timeframe-card"))
-    top_down = a.get("top_down") or {}
     top_down_rows = []
     for step in top_down.get("steps", []):
         top_down_rows.append(html.Div([
@@ -660,7 +663,7 @@ def render_market(data, research_data=None):
     ], className="ai-note"))
     details.append(html.Div([
         html.Div("INDEPENDENT TIMEFRAME RESEARCH", className="eyebrow"),
-        html.P("Independent timeframe readings are displayed for research. Trade permission is decided top-down: Weekly → Daily → H4 → H1 → M30 → M15 → M5 → M1.", className="muted"),
+        html.P("Independent timeframe readings are research candidates only. Unless top-down permission is CONFIRMED, BUY/SELL labels and all displayed levels are provisional and are NOT trade authorization.", className="muted"),
         html.Div(independent_cards, className="timeframe-grid")
     ], className="ai-note"))
     details.append(html.P("Rule-based analysis • Live signals observed against subsequent completed market candles • No broker orders or automated execution.",className="disclaimer"))
