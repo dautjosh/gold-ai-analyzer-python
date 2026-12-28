@@ -110,7 +110,7 @@ def attach_trade_reading(result: dict, mode: str) -> dict:
         **result,
         "trade_reading": {
             "decision": decision,
-            "status": "CONDITIONAL TRADE PLAN",
+            "status": "EARLY SETUP — PROVISIONAL LEVELS" if result.get("signal_tier") == "EARLY" else "CONDITIONAL TRADE PLAN",
             "mode": mode,
             "reason": result.get("reason", "Deterministic setup confirmed."),
             "entry": round(entry, 2),
@@ -121,6 +121,10 @@ def attach_trade_reading(result: dict, mode: str) -> dict:
             "tp2": float(result["tp2"]),
             "tp3": float(result["tp3"]),
             "instruction": (
+                "PROVISIONAL: this is an early evidence-based watch setup, not a confirmed entry. "
+                "Use levels as reference only, verify the live broker Bid/Ask, and reassess on "
+                "the next completed candle. Do not execute automatically or chase price."
+                if result.get("signal_tier") == "EARLY" else
                 "Use the entry-zone midpoint as a reference, not a market order. "
                 "Consider the setup only if price returns to the zone and the stated "
                 "direction remains supported by completed-candle evidence. Do not chase "
