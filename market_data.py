@@ -181,7 +181,40 @@ def _derive_five_minute(symbol: str, outputsize: int) -> pd.DataFrame:
     return frame
 
 
+def derive_weekly_candles(daily: pd.DataFrame, outputsize: int = 100, symbol: str = "XAU/USD") -> pd.DataFrame:
+    """Build W1 candles from complete, genuine daily OHLCV weeks only."""
+    if daily is None or daily.empty:
+        raise MarketDataError("Weekly candles require real completed daily candles.")
+    daily_quality = dict(getattr(daily, "attrs", {}).get("quality") or {})
+    if daily_quality.get("issues") or daily_quality.get("gap_count", 0):
+        raise MarketDataError("Weekly aggregation blocked because the daily source has integrity issues or missing candles.")
+    x = daily.copy()
+    x["datetime"] = pd.to_datetime(x["datetime"], utc=True)
+    x["week_start"] = x["datetime"].dt.to_period("W-SUN").dt.start_time.dt.tz_localize("UTC")
+    expected_days = 5 if symbol == "XAU/USD" else 7
+    grouped = x.groupby("week_start", sort=True).agg(
+        open=("open", "first"), high=("high", "max"), low=("low", "min"),
+        close=("close", "last"), volume=("volume", "sum"), source_bars=("close", "count"))
+    grouped = grouped.loc[grouped["source_bars"] == expected_days].drop(columns=["source_bars"])
+    # The weekly candle is usable only after its full calendar week has ended.
+    grouped = grouped.loc[grouped.index + pd.Timedelta(days=7) <= pd.Timestamp.now(tz="UTC")]
+    frame = grouped.reset_index().rename(columns={"week_start": "datetime"}).tail(int(outputsize)).reset_index(drop=True)
+    if len(frame) < 50:
+        raise MarketDataError(f"Only {len(frame)} complete weekly candles are available; at least 50 are required.")
+    frame.attrs["quality"] = assess_candles(frame, "1week", symbol=symbol)
+    return frame
+
+
 def fetch_candles(symbol: str = "XAU/USD", interval: str = "15min", outputsize: int = 300) -> pd.DataFrame:
+    if interval == "1week":
+        cache_key = (symbol, interval, outputsize)
+        cached = _CACHE.get(cache_key)
+        if cached and time.monotonic() - cached[0] < _CACHE_TTL_SECONDS:
+            return cached[1].copy()
+        daily = fetch_candles(symbol, "1day", max(400, int(outputsize) * 7))
+        frame = derive_weekly_candles(daily, outputsize, symbol)
+        _CACHE[cache_key] = (time.monotonic(), frame.copy())
+        return frame
     if interval == "5min":
         cache_key = (symbol, interval, outputsize)
         cached = _CACHE.get(cache_key)

@@ -14,6 +14,7 @@ from flask import jsonify, request
 from market_data import fetch_candles, derive_five_minute_candles, fetch_live_quote, MarketDataError
 from analysis_engine import add_indicators
 from research_engine import build_research
+from top_down_engine import evaluate_top_down
 from multi_timeframe import INTERVALS, read_timeframe
 from ai_research import add_ai_commentary, attach_trade_reading
 from session_engine import build_session_context
@@ -63,7 +64,7 @@ app.layout = html.Div([
         card([html.Div("LIVE MARKET DATA", className="eyebrow"),
             html.Div([
                 dcc.Dropdown(id="symbol", options=[{"label":"Gold • XAU/USD","value":"XAU/USD"},{"label":"Bitcoin • BTC/USD","value":"BTC/USD"}], value="XAU/USD", clearable=False),
-                dcc.Dropdown(id="timeframe", options=[{"label":v,"value":k} for k,v in [("1min","M1"),("5min","M5"),("15min","M15"),("30min","M30"),("1h","H1"),("4h","H4"),("1day","D1")]], value="15min", clearable=False),
+                dcc.Dropdown(id="timeframe", options=[{"label":v,"value":k} for k,v in [("1min","M1"),("5min","M5"),("15min","M15"),("30min","M30"),("1h","H1"),("4h","H4"),("1day","D1"),("1week","W1")]], value="15min", clearable=False),
                 dcc.Dropdown(id="mode", options=[{"label":"Scalping","value":"SCALP"},{"label":"Swing","value":"SWING"}], value="SCALP", clearable=False),
                 html.Button("Refresh analysis", id="refresh", n_clicks=0)
             ], className="controls"),
@@ -89,7 +90,7 @@ app.layout = html.Div([
             html.Div("MT5 TRADE JOURNAL", className="eyebrow"),
             html.P("Record completed trades from your broker. These results stay separate from feed-based signal observations.", className="muted"),
             html.Div([
-                dcc.Dropdown(id="mt5-journal-timeframe", options=[{"label":v,"value":v} for v in ["M1","M5","M15","M30","H1","H4","D1"]], value="M1", clearable=False),
+                dcc.Dropdown(id="mt5-journal-timeframe", options=[{"label":v,"value":v} for v in ["M1","M5","M15","M30","H1","H4","D1","W1"]], value="M1", clearable=False),
                 dcc.Dropdown(id="mt5-journal-side", options=[{"label":"BUY","value":"BUY"},{"label":"SELL","value":"SELL"}], value="BUY", clearable=False),
                 dcc.Input(id="mt5-journal-entry", type="number", placeholder="Entry price", min=0, step="any"),
                 dcc.Input(id="mt5-journal-exit", type="number", placeholder="Exit price", min=0, step="any"),
@@ -145,6 +146,14 @@ def refresh_market(n, poll_count, symbol, timeframe, mode):
         result["ai_status"] = "LOADING"
         result["ai_commentary"] = "Selected-timeframe analysis is ready. Other timeframe research and AI commentary are loading separately."
         result["brain_research"] = None
+        # A local setup is not a trade permission until the complete top-down scan finishes.
+        result["decision"] = "WAIT"
+        result["signal_tier"] = "WAIT"
+        result["reason"] = "Top-down research is loading. No trade is authorized until Weekly through M1 have been checked."
+        for key in ("entry_low", "entry_high", "stop_loss", "tp1", "tp2", "tp3"):
+            result[key] = None
+        result["strategy"] = "WAIT_FOR_TOP_DOWN_CONFIRMATION"
+        result["top_down"] = {"authorization": "LOADING", "summary": result["reason"], "steps": [], "key_levels": {}}
         result["news_context"] = {
             "status": "LOADING",
             "provider": "Market research feeds",
@@ -291,9 +300,24 @@ def _run_enrichment(data):
     else:
         session_context = {"status": "UNAVAILABLE", "note": errors.get("M15", "M15 candles unavailable.")}
 
+    top_down = evaluate_top_down(scans, frames, analyses, selected_label)
+    result["top_down"] = top_down
+    if top_down["authorization"] != "CONFIRMED":
+        result["decision"] = "WAIT"
+        result["signal_tier"] = "WAIT"
+        result["reason"] = top_down["summary"]
+        for key in ("entry_low", "entry_high", "stop_loss", "tp1", "tp2", "tp3"):
+            result[key] = None
+        result["strategy"] = "WAIT_FOR_TOP_DOWN_CONFIRMATION"
+    else:
+        selected = analyses.get(selected_label, {})
+        for key in ("decision", "signal_tier", "entry_low", "entry_high", "stop_loss", "tp1", "tp2", "tp3", "strategy", "confidence", "reason"):
+            if key in selected:
+                result[key] = selected[key]
     result["timeframe_scans"] = scans
     result["timeframe_errors"] = errors
     result["session_context"] = session_context
+    result = attach_trade_reading(result, mode)
     try:
         result["news_context"] = fetch_market_news(symbol)
     except Exception as exc:
@@ -564,7 +588,7 @@ def render_market(data, research_data=None):
     perf_summary.append(html.P(perf.get("note", ""), className="muted"))
     details.append(html.Div(perf_summary, className="ai-note"))
     independent_cards = []
-    timeframe_order = ["M1", "M5", "M15", "M30", "H1", "H4", "D1"]
+    timeframe_order = ["W1", "D1", "H4", "H1", "M30", "M15", "M5", "M1"]
     timeframe_analyses = data.get("timeframe_analyses", {})
     timeframe_errors = data.get("timeframe_errors", {})
     for label in timeframe_order:
@@ -612,9 +636,31 @@ def render_market(data, research_data=None):
                          className="timeframe-card-head"),
                 html.P("Independent scan has not returned yet.", className="muted")
             ], className="timeframe-card"))
+    top_down = a.get("top_down") or {}
+    top_down_rows = []
+    for step in top_down.get("steps", []):
+        top_down_rows.append(html.Div([
+            html.Strong(f"{step['timeframe']} • {step['bias']}"),
+            html.Span(step["answer"]),
+            html.P(step["question"], className="muted")
+        ], className="session-row"))
+    level_rows = []
+    for label, levels in (top_down.get("key_levels") or {}).items():
+        level_rows.append(html.P(
+            f"{label} • 20-candle range high {levels['range_high']:.2f} / low {levels['range_low']:.2f} • latest close {levels['latest_close']:.2f}",
+            className="muted"))
+    details.append(html.Div([
+        html.Div("TOP-DOWN TRADE PERMISSION", className="eyebrow"),
+        html.Strong(top_down.get("authorization", "WAIT")),
+        html.P(top_down.get("summary", "Waiting for complete timeframe research."), className="muted"),
+        *top_down_rows,
+        html.H4("HIGHER-TIMEFRAME KEY LEVELS"),
+        *(level_rows or [html.P("Weekly, daily and H4 levels are not available yet.", className="muted")]),
+        html.P(top_down.get("method", ""), className="muted")
+    ], className="ai-note"))
     details.append(html.Div([
         html.Div("INDEPENDENT TIMEFRAME RESEARCH", className="eyebrow"),
-        html.P("Every timeframe forms its own BUY / SELL / WAIT decision. Higher and lower timeframes provide context but do not veto a valid local setup.", className="muted"),
+        html.P("Independent timeframe readings are displayed for research. Trade permission is decided top-down: Weekly → Daily → H4 → H1 → M30 → M15 → M5 → M1.", className="muted"),
         html.Div(independent_cards, className="timeframe-grid")
     ], className="ai-note"))
     details.append(html.P("Rule-based analysis • Live signals observed against subsequent completed market candles • No broker orders or automated execution.",className="disclaimer"))
