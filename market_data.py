@@ -28,10 +28,52 @@ SYMBOLS = {
 
 _CACHE: dict[tuple[str, str, int], tuple[float, pd.DataFrame]] = {}
 _CACHE_TTL_SECONDS = 30
+_QUOTE_CACHE: dict[str, tuple[float, dict]] = {}
+_QUOTE_CACHE_TTL_SECONDS = 15
 
 
 class MarketDataError(RuntimeError):
     pass
+
+
+def fetch_live_quote(symbol: str = "XAU/USD") -> dict:
+    """Fetch a current SiftingIO top-of-book quote separately from historical candles."""
+    cached = _QUOTE_CACHE.get(symbol)
+    if cached and time.monotonic() - cached[0] < _QUOTE_CACHE_TTL_SECONDS:
+        return dict(cached[1])
+    api_key = os.getenv("SIFTING_API_KEY", "").strip()
+    if not api_key:
+        return {"status": "UNAVAILABLE", "reason": "SIFTING_API_KEY is not configured."}
+    try:
+        venue, provider_symbol = _route_for_symbol(symbol)
+        response = requests.get(
+            f"https://api.sifting.io/v1/last/quote/{venue}/{provider_symbol}",
+            headers={"X-API-Key": api_key, "Accept": "application/json", "Accept-Encoding": "gzip"},
+            timeout=5,
+        )
+        if not response.ok:
+            return {"status": "UNAVAILABLE", "reason": f"SiftingIO quote HTTP {response.status_code}."}
+        payload = response.json()
+        stamp = payload.get("t")
+        quote_time = pd.to_datetime(stamp, unit="ms", utc=True, errors="coerce") if stamp is not None else pd.NaT
+        now = pd.Timestamp.now(tz="UTC")
+        age = max(0.0, (now - quote_time).total_seconds()) if pd.notna(quote_time) else None
+        bid = pd.to_numeric(payload.get("b"), errors="coerce")
+        ask = pd.to_numeric(payload.get("a"), errors="coerce")
+        if pd.isna(bid) or pd.isna(ask) or bid <= 0 or ask < bid:
+            return {"status": "UNAVAILABLE", "reason": "Quote response did not contain valid bid/ask values."}
+        result = {
+            "status": "FRESH" if age is not None and age <= 120 else "STALE" if age is not None else "TIME_UNKNOWN",
+            "symbol": payload.get("s", provider_symbol), "bid": float(bid), "ask": float(ask),
+            "spread": round(float(ask - bid), 6),
+            "timestamp": quote_time.isoformat() if pd.notna(quote_time) else None,
+            "age_seconds": round(age, 1) if age is not None else None,
+            "source": "SiftingIO live quote; not broker MT5 quote",
+        }
+        _QUOTE_CACHE[symbol] = (time.monotonic(), result)
+        return result
+    except (requests.RequestException, ValueError, TypeError) as exc:
+        return {"status": "UNAVAILABLE", "reason": f"Live quote request failed: {exc}"}
 
 
 def _route_for_symbol(symbol: str) -> tuple[str, str]:
@@ -230,6 +272,19 @@ def fetch_candles(symbol: str = "XAU/USD", interval: str = "15min", outputsize: 
     quality = assess_candles(frame, interval, symbol=symbol)
     if quality["status"] == "INVALID":
         raise MarketDataError("Market data failed integrity checks: " + "; ".join(quality["issues"]))
+    meta = payload.get("meta") if isinstance(payload.get("meta"), dict) else {}
+    quality["provider_as_of"] = meta.get("as_of")
+    quality["provider_symbol"] = meta.get("symbol", provider_symbol)
+    quality["provider_interval"] = meta.get("interval", provider_interval)
+    quality["provider_bars_returned"] = len(payload.get("data", []))
+    quality["request_end_utc"] = now.isoformat()
+    quality["response_date"] = response.headers.get("Date")
+    quality["response_age_header"] = response.headers.get("Age")
+    if meta.get("as_of"):
+        provider_as_of = pd.to_datetime(meta.get("as_of"), utc=True, errors="coerce")
+        quality["provider_as_of_age_seconds"] = round(max(0.0, (pd.Timestamp.now(tz="UTC") - provider_as_of).total_seconds()), 1) if pd.notna(provider_as_of) else None
+    else:
+        quality["provider_as_of_age_seconds"] = None
     frame.attrs["quality"] = quality
     _CACHE[cache_key] = (time.monotonic(), frame.copy())
     return frame
