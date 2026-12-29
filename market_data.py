@@ -201,13 +201,31 @@ def derive_weekly_candles(daily: pd.DataFrame, outputsize: int = 100, symbol: st
     grouped = x.groupby("week_start", sort=True).agg(
         open=("open", "first"), high=("high", "max"), low=("low", "min"),
         close=("close", "last"), volume=("volume", "sum"), source_bars=("close", "count"))
-    grouped = grouped.loc[grouped["source_bars"] == expected_days].drop(columns=["source_bars"])
+    # Gold can have legitimate four-session weeks around public holidays.
+    # Keep only full five-session weeks or four-session shortened weeks;
+    # never fill/interpolate a missing daily candle.
+    minimum_days = 4 if symbol == "XAU/USD" else expected_days
+    eligible = grouped.loc[
+        (grouped["source_bars"] >= minimum_days)
+        & (grouped["source_bars"] <= expected_days)
+    ].copy()
+    shortened_weeks = int((eligible["source_bars"] < expected_days).sum())
+    eligible = eligible.drop(columns=["source_bars"])
     # The weekly candle is usable only after its full calendar week has ended.
-    grouped = grouped.loc[grouped.index + pd.Timedelta(days=7) <= pd.Timestamp.now(tz="UTC")]
-    frame = grouped.reset_index().rename(columns={"week_start": "datetime"}).tail(int(outputsize)).reset_index(drop=True)
+    eligible = eligible.loc[eligible.index + pd.Timedelta(days=7) <= pd.Timestamp.now(tz="UTC")]
+    frame = eligible.reset_index().rename(columns={"week_start": "datetime"}).tail(int(outputsize)).reset_index(drop=True)
     if len(frame) < 50:
         raise MarketDataError(f"Only {len(frame)} complete weekly candles are available; at least 50 are required.")
-    frame.attrs["quality"] = assess_candles(frame, "1week", symbol=symbol)
+    quality = assess_candles(frame, "1week", symbol=symbol)
+    quality["shortened_weeks"] = shortened_weeks
+    if shortened_weeks:
+        quality.setdefault("warnings", []).append(
+            f"{shortened_weeks} completed gold week(s) contain four genuine daily candles; "
+            "these may be holiday-shortened weeks. No daily candles were fabricated."
+        )
+        if quality.get("status") == "GOOD":
+            quality["status"] = "WARN"
+    frame.attrs["quality"] = quality
     return frame
 
 
