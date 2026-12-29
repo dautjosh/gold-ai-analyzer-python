@@ -335,7 +335,7 @@ def render_market(data, research_data=None):
     # Compact top-down view: show the bias scan separately from each
     # timeframe's independent local setup. Missing data stays explicit.
     top_down_roles = {
-        "D1": "Main directional context",
+        "D1": "Highest available directional context",
         "H4": "Structure and location",
         "H1": "Reaction and confirmation",
         "M15": "Setup development",
