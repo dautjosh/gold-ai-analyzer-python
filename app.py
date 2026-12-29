@@ -15,6 +15,7 @@ from market_data import fetch_candles, derive_five_minute_candles, fetch_live_qu
 from analysis_engine import add_indicators
 from research_engine import build_research
 from top_down_engine import evaluate_top_down
+from scalping_engine import evaluate_scalp
 from multi_timeframe import INTERVALS, read_timeframe
 from ai_research import add_ai_commentary, attach_trade_reading
 from session_engine import build_session_context
@@ -303,6 +304,16 @@ def _run_enrichment(data):
 
     top_down = evaluate_top_down(scans, frames, analyses, selected_label)
     result["top_down"] = top_down
+    if mode == "SCALP":
+        scalp = evaluate_scalp(frames, analyses)
+        # A stale or gap-ineligible input must never produce a scalp candidate.
+        bad_quality = [tf for tf in ("M15", "M5", "M1")
+                       if tf not in frames or not (getattr(frames.get(tf), "attrs", {}).get("quality") or {}).get("trade_eligible", False)]
+        if bad_quality:
+            scalp = {"status": "UNAVAILABLE", "side": "WAIT",
+                     "reason": "Scalping evidence withheld because validated data is unavailable for: " + ", ".join(bad_quality),
+                     "evidence": [], "warnings": []}
+        result["scalping_research"] = scalp
     if top_down["authorization"] != "CONFIRMED":
         result["decision"] = "WAIT"
         result["signal_tier"] = "WAIT"
@@ -478,6 +489,24 @@ def render_market(data, research_data=None):
     colour = "#40d99a" if decision == "BUY" else "#ff718b" if decision == "SELL" else "#f5c96a"
     details = [html.Div([html.Div("PYTHON RESEARCH ENGINE",className="eyebrow"), html.H2(decision,style={"color":colour}),
         html.P(a.get("reason",""))])]
+    scalp = a.get("scalping_research")
+    if scalp:
+        scalp_colour = "#40d99a" if scalp.get("side") == "BUY" else "#ff718b" if scalp.get("side") == "SELL" else "#f5c96a"
+        scalp_items = [html.Li(item) for item in scalp.get("evidence", []) + scalp.get("warnings", [])]
+        scalp_children = [
+            html.Div("SMART SCALPING RESEARCH • M15 / M5 / M1", className="eyebrow"),
+            html.H3(scalp.get("status", "WAIT") + " • " + scalp.get("side", "WAIT"), style={"color": scalp_colour}),
+            html.P(scalp.get("reason", "No scalp research available.")),
+        ]
+        if scalp.get("entry_low") is not None:
+            scalp_children.append(html.P(
+                f"Reference zone: {scalp['entry_low']:.2f} – {scalp['entry_high']:.2f} • "
+                f"Structural SL: {scalp['stop_loss']:.2f} • Last completed M1 close: {scalp['reference_price']:.2f}"
+            ))
+        if scalp_items:
+            scalp_children.append(html.Ul(scalp_items))
+        scalp_children.append(html.P(scalp.get("score_note", "Local research only; no win probability claimed."), className="muted"))
+        details.append(html.Div(scalp_children, className="ai-note"))
     details.append(html.Div([html.Div("AI RESEARCH BRAIN",className="eyebrow"),
         html.P(a.get("ai_commentary","OpenAI research has not been requested.")),
         html.P("AI status: " + a.get("ai_status","NOT REQUESTED"),className="muted")],className="ai-note"))
