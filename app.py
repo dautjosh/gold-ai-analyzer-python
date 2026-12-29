@@ -521,6 +521,19 @@ def render_market(data, research_data=None):
                     "Calculated from entry-zone midpoint")
             ], className="metrics-grid"),
             html.P(reading.get("instruction", ""), className="muted"),
+            html.Div([
+                html.Div("MT5 MANUAL ORDER PLAN", className="eyebrow"),
+                html.P("Three separate positions • 0.01 lot each • 0.03 lots total", className="muted"),
+                html.Table([
+                    html.Thead(html.Tr([html.Th("POSITION"), html.Th("VOLUME"), html.Th("STOP LOSS"), html.Th("TAKE PROFIT")])),
+                    html.Tbody([
+                        html.Tr([html.Td(f"{reading_decision} 1"), html.Td("0.01"), html.Td(f"{reading['stop_loss']:.2f}"), html.Td(f"{reading['tp1']:.2f}")]),
+                        html.Tr([html.Td(f"{reading_decision} 2"), html.Td("0.01"), html.Td(f"{reading['stop_loss']:.2f}"), html.Td(f"{reading['tp2']:.2f}")]),
+                        html.Tr([html.Td(f"{reading_decision} 3"), html.Td("0.01"), html.Td(f"{reading['stop_loss']:.2f}"), html.Td(f"{reading['tp3']:.2f}")]),
+                    ])
+                ], className="data-table"),
+                html.P("Enter each position manually in MT5 using the same valid entry zone. Check the broker's minimum volume, volume step, spread and margin first. These are instructions only; no orders are sent.", className="muted")
+            ], className="ai-note"),
             html.P(f"Evidence confidence: {a.get('confidence', 'N/A')}% • Evidence score, not a probability of profit.", className="muted")
         ])
     else:
