@@ -332,6 +332,44 @@ def render_market(data, research_data=None):
     from urllib.parse import quote
     backtest_url = f"/backtest?symbol={quote(data.get('symbol','XAU/USD'))}&timeframe={quote(data.get('selected_label','M15'))}&mode={quote(data.get('mode','SCALP'))}"
     details.append(html.P([html.A("Open historical backtest report", href=backtest_url, target="_blank")], className="muted"))
+    # Compact top-down view: show the bias scan separately from each
+    # timeframe's independent local setup. Missing data stays explicit.
+    top_down_roles = {
+        "D1": "Main directional context",
+        "H4": "Structure and location",
+        "H1": "Reaction and confirmation",
+        "M15": "Setup development",
+        "M5": "Entry timing",
+        "M1": "Fine-tuning only",
+    }
+    top_down_scans = data.get("timeframe_scans", {})
+    top_down_analyses = data.get("timeframe_analyses", {})
+    top_down_errors = data.get("timeframe_errors", {})
+    top_down_rows = []
+    for label in ("D1", "H4", "H1", "M15", "M5", "M1"):
+        scan = top_down_scans.get(label)
+        local = top_down_analyses.get(label)
+        local_decision = local.get("decision", "WAIT") if local else "UNAVAILABLE"
+        if scan is None:
+            bias_text = "UNAVAILABLE"
+            detail = top_down_errors.get(label, "Timeframe scan has not loaded.")
+        else:
+            bias_text = scan
+            detail = f"Local setup: {local_decision}" if local else "Local setup analysis unavailable."
+        top_down_rows.append(html.Div([
+            html.Strong(f"{label} • {top_down_roles[label]}"),
+            html.P(f"Directional read: {bias_text} • {detail}", className="muted")
+        ], className="session-row"))
+    details.append(html.Div([
+        html.Div("TOP-DOWN BIAS SUMMARY", className="eyebrow"),
+        html.P(
+            "Higher timeframes establish context; lower timeframes refine timing. "
+            "A local BUY or SELL remains visible even when it conflicts with the higher-timeframe bias.",
+            className="muted"
+        ),
+        html.Div(top_down_rows)
+    ], className="ai-note"))
+
     independent_rows = []
     for label, reading in data.get("timeframe_analyses", {}).items():
         side = reading.get("decision", "WAIT")
