@@ -76,3 +76,34 @@ def test_h4_aggregation_accepts_three_trading_hours_across_gold_rollover():
     assert result.iloc[0].low==1999.0
     assert result.iloc[0].close==2003.0
     assert result.iloc[0].volume==60
+
+def test_weekly_gold_aggregation_keeps_four_session_holiday_weeks_without_filling():
+    import pandas as pd
+    from market_data import derive_weekly_candles
+
+    dates = []
+    start = pd.Timestamp("2024-01-08T00:00:00Z")
+    for week in range(52):
+        for day in range(5):
+            if week == 20 and day == 4:  # one genuine shortened four-session week
+                continue
+            dates.append(start + pd.Timedelta(weeks=week, days=day))
+
+    daily = pd.DataFrame({
+        "datetime": dates,
+        "open": [2000.0] * len(dates),
+        "high": [2010.0] * len(dates),
+        "low": [1990.0] * len(dates),
+        "close": [2005.0] * len(dates),
+        "volume": [10.0] * len(dates),
+    })
+
+    weekly = derive_weekly_candles(daily, outputsize=100, symbol="XAU/USD")
+
+    assert len(weekly) == 52
+    assert weekly.attrs["quality"]["shortened_weeks"] == 1
+    assert any("four genuine daily candles" in warning
+               for warning in weekly.attrs["quality"]["warnings"])
+    assert weekly.iloc[20]["open"] == 2000.0
+    assert weekly.iloc[20]["close"] == 2005.0
+
