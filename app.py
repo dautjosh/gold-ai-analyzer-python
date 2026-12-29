@@ -108,9 +108,9 @@ app.layout = html.Div([
     # without requiring the user to press the manual refresh button.
     dcc.Interval(id="signal-poll", interval=60 * 1000, n_intervals=0),
     dcc.Interval(id="research-poll", interval=2 * 1000, n_intervals=0),
-    # Independent lightweight quote polling: 10 seconds = 6 requests/minute,
-    # below the provider's stated 8/minute limit.
-    dcc.Interval(id="quote-poll", interval=10 * 1000, n_intervals=0),
+    # Independent lightweight quote polling: 30 seconds = at most 2 requests/minute,
+    # leaving more provider capacity for historical candle and research requests.
+    dcc.Interval(id="quote-poll", interval=30 * 1000, n_intervals=0),
     dcc.Store(id="market-store"),
     dcc.Store(id="research-store")
 ], className="app-shell")
