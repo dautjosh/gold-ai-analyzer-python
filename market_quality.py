@@ -10,13 +10,13 @@ DURATIONS = {
     "1min": timedelta(minutes=1), "5min": timedelta(minutes=5),
     "15min": timedelta(minutes=15), "30min": timedelta(minutes=30),
     "1h": timedelta(hours=1), "4h": timedelta(hours=4),
-    "1day": timedelta(days=1),
+    "1day": timedelta(days=1), "1week": timedelta(days=7),
 }
 FRESHNESS_LIMITS = {
     "1min": timedelta(minutes=20), "5min": timedelta(minutes=30),
     "15min": timedelta(minutes=60), "30min": timedelta(minutes=90),
     "1h": timedelta(hours=3), "4h": timedelta(hours=12),
-    "1day": timedelta(days=3),
+    "1day": timedelta(days=3), "1week": timedelta(days=10),
 }
 GOLD_WEEKEND_GRACE = timedelta(hours=72)
 
@@ -92,16 +92,49 @@ def assess_candles(frame: pd.DataFrame, interval: str, now=None, symbol: str = "
             issues.append(f"{int((valid.datetime > now + pd.Timedelta(minutes=2)).sum())} candle(s) have future timestamps.")
 
     ordered=x.dropna(subset=["datetime"]).sort_values("datetime")
-    delta=ordered.datetime.diff().dropna()
-    threshold=pd.Timedelta(DURATIONS[interval])*1.5
+    step=pd.Timedelta(DURATIONS[interval])
     gap_count=0
+    missing_candle_opens=[]
+    gap_details=[]
+    # Check each expected candle-open timestamp against the actual market
+    # schedule. This avoids counting the known daily rollover and weekend
+    # closures as missing bars, while identifying the exact missing opens.
     for i in range(1,len(ordered)):
-        elapsed=_active_elapsed(pd.Timestamp(ordered.datetime.iloc[i-1]),
-                                pd.Timestamp(ordered.datetime.iloc[i]),symbol)
-        if elapsed > threshold:
-            gap_count+=1
+        previous=pd.Timestamp(ordered.datetime.iloc[i-1])
+        current=pd.Timestamp(ordered.datetime.iloc[i])
+        candidate=previous+step
+        pair_missing=[]
+        guard=0
+        while candidate < current and guard < 5000:
+            market_expected = symbol != "XAU/USD" or _gold_market_open(candidate)
+            if market_expected:
+                pair_missing.append(candidate)
+            candidate += step
+            guard += 1
+        if pair_missing:
+            gap_count += 1
+            missing_candle_opens.extend(pair_missing)
+            gap_details.append({
+                "after": previous.isoformat(),
+                "before": current.isoformat(),
+                "missing_count": len(pair_missing),
+                "missing_opens": [stamp.isoformat() for stamp in pair_missing[:12]],
+            })
+    missing_candle_count=len(missing_candle_opens)
+    # Historical gaps remain visible as warnings, but only recent gaps block
+    # fresh trade permission. This prevents an old holiday/provider outage from
+    # disabling an otherwise current chart indefinitely.
+    recent_cutoff = now - max(FRESHNESS_LIMITS[interval] * 2, step * 3)
+    recent_gap_count = sum(
+        pd.Timestamp(stamp) >= recent_cutoff for stamp in missing_candle_opens
+    )
     if gap_count:
-        warnings.append(f"{gap_count} unexpected time gap(s) during estimated trading hours. No candles were fabricated.")
+        preview=", ".join(stamp.isoformat() for stamp in missing_candle_opens[:5])
+        suffix=" ..." if missing_candle_count>5 else ""
+        warnings.append(
+            f"{missing_candle_count} expected candle(s) missing across {gap_count} gap(s); "
+            f"first missing open(s): {preview}{suffix}. No candles were fabricated."
+        )
 
     latest=ordered.datetime.iloc[-1] if not ordered.empty else None
     candle_close = latest + pd.Timedelta(DURATIONS[interval]) if latest is not None else None
@@ -130,9 +163,16 @@ def assess_candles(frame: pd.DataFrame, interval: str, now=None, symbol: str = "
         warnings.append("Latest completed candle is older than the freshness limit for this timeframe.")
 
     status="INVALID" if issues else "MARKET_CLOSED" if market_closed else "STALE" if stale else "WARN" if warnings else "GOOD"
-    return {"status":status,"trade_eligible":not issues and not stale and not market_closed,
+    # An unexplained intraday gap is acceptable for context, but not for fresh trade levels.
+    trade_eligible = not issues and not stale and not market_closed and recent_gap_count == 0
+    return {"status":status,"trade_eligible":trade_eligible,
             "issues":issues,"warnings":warnings,"bars":int(len(frame)),
             "latest_candle":latest.isoformat() if latest is not None else None,
+            "latest_candle_open":latest.isoformat() if latest is not None else None,
+            "expected_candle_close":candle_close.isoformat() if candle_close is not None else None,
             "age_seconds":round(age,1) if age is not None else None,
-            "gap_count":gap_count,"interval":interval,"symbol":symbol,
-            "market_closed":market_closed}
+            "gap_count":gap_count,"recent_gap_count":recent_gap_count,
+            "missing_candle_count":missing_candle_count,
+            "gap_details":gap_details[:20],
+            "missing_candle_opens":[stamp.isoformat() for stamp in missing_candle_opens[:50]],
+            "interval":interval,"symbol":symbol,"market_closed":market_closed}

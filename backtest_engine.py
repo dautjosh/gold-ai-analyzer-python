@@ -69,16 +69,36 @@ def run_backtest(frame: pd.DataFrame, timeframe_label: str = "M15", mode: str = 
             bucket["wins"]+=trade["pnl"]>0
             bucket["losses"]+=trade["pnl"]<=0
             bucket["net_pnl_price_units"]+=trade["pnl"]
-        for bucket in grouped.values():
+        for name, bucket in grouped.items():
+            subset=[t for t in closed if (t.get(key) or "UNCLASSIFIED")==name]
+            r_values=[t["r_multiple"] for t in subset if t.get("r_multiple") is not None]
+            winning=[t["pnl"] for t in subset if t["pnl"]>0]
+            losing=[t["pnl"] for t in subset if t["pnl"]<=0]
             bucket["win_rate_pct"]=round(100*bucket["wins"]/bucket["closed"],2) if bucket["closed"] else None
             bucket["net_pnl_price_units"]=round(bucket["net_pnl_price_units"],6)
+            bucket["expectancy_r"]=round(sum(r_values)/len(r_values),3) if r_values else None
+            bucket["profit_factor"]=round(sum(winning)/abs(sum(losing)),3) if sum(losing)<0 else ("INF" if winning else None)
+            bucket["sample_quality"]="EARLY" if bucket["closed"]<10 else ("DEVELOPING" if bucket["closed"]<30 else "LARGER SAMPLE")
         return grouped
-    metrics={"trades":len(trades),"closed_trades":len(closed),"wins":len(wins),"losses":len(losses),
+    r_values=[t["r_multiple"] for t in closed if t.get("r_multiple") is not None]
+    r_equity=r_peak=r_drawdown=0.0
+    for trade in closed:
+        r_equity += trade.get("r_multiple") or 0.0
+        r_peak=max(r_peak,r_equity)
+        r_drawdown=max(r_drawdown,r_peak-r_equity)
+    average_win_r=round(sum(t["r_multiple"] for t in wins if t.get("r_multiple") is not None)/len(wins),3) if wins else None
+    average_loss_r=round(sum(t["r_multiple"] for t in losses if t.get("r_multiple") is not None)/len(losses),3) if losses else None
+    metrics={"trades":len(trades),"closed_trades":len(closed),"open_trades":len(trades)-len(closed),
+             "wins":len(wins),"losses":len(losses),
              "win_rate_pct":round(100*len(wins)/len(closed),2) if closed else None,
              "net_pnl_price_units":round(net,6),
              "profit_factor":round(gross_win/gross_loss,3) if gross_loss else (None if not gross_win else "INF"),
              "max_drawdown_price_units":round(max_dd,6),
-             "average_r":round(sum(t["r_multiple"] or 0 for t in closed)/len(closed),3) if closed else None,
+             "max_drawdown_r":round(r_drawdown,3),
+             "expectancy_r":round(sum(r_values)/len(r_values),3) if r_values else None,
+             "average_win_r":average_win_r,"average_loss_r":average_loss_r,
+             "average_r":round(sum(r_values)/len(r_values),3) if r_values else None,
+             "sample_quality":"EARLY" if len(closed)<10 else ("DEVELOPING" if len(closed)<30 else "LARGER SAMPLE"),
              "by_strategy":grouped_stats("strategy"),"by_side":grouped_stats("side")}
     return {"status":"READY" if closed else "NO_CLOSED_TRADES","trades":trades,"metrics":metrics,
             "method":"Next-bar-open fills; completed-candle-only signals; stop-first when stop and target occur in the same bar.",

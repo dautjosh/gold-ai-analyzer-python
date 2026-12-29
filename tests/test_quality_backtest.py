@@ -121,3 +121,40 @@ def test_gold_weekend_is_not_assumed_if_friday_data_ended_early():
     q=assess_candles(df,"15min",now=pd.Timestamp("2026-12-20T05:00:00Z"),symbol="XAU/USD")
     assert q["status"]=="STALE"
     assert not q["market_closed"]
+
+
+def test_backtest_reports_risk_normalized_strategy_metrics(monkeypatch):
+    import backtest_engine
+    def fake_research(prefix, *args, **kwargs):
+        last=float(prefix.close.iloc[-1])
+        mid=last+0.1
+        return {"decision":"BUY","strategy":"TREND_PULLBACK",
+                "entry_low":mid-0.05,"entry_high":mid+0.05,
+                "stop_loss":mid-0.5,"tp1":mid+0.15}
+    monkeypatch.setattr(backtest_engine,"build_research",fake_research)
+    result=backtest_engine.run_backtest(candles(260),max_signals=4,warmup=220)
+    metrics=result["metrics"]
+    assert metrics["closed_trades"] > 0
+    assert metrics["expectancy_r"] is not None
+    assert metrics["max_drawdown_r"] >= 0
+    stats=metrics["by_strategy"]["TREND_PULLBACK"]
+    assert stats["expectancy_r"] is not None
+    assert stats["profit_factor"] == "INF"
+    assert stats["sample_quality"] == "EARLY"
+
+
+def test_historical_report_renderer_marks_simulation_and_sample_size():
+    from backtest_report import render_backtest_html
+    page=render_backtest_html({
+        "status":"READY","symbol":"XAU/USD","timeframe":"M15","mode":"SCALP",
+        "candles_tested":300,"metrics":{"closed_trades":3,"wins":2,"losses":1,
+        "win_rate_pct":66.7,"profit_factor":1.5,"expectancy_r":0.2,
+        "max_drawdown_r":0.5,"net_pnl_price_units":1.2,"sample_quality":"EARLY",
+        "by_strategy":{"TREND_PULLBACK":{"closed":3,"wins":2,"losses":1,
+        "win_rate_pct":66.7,"expectancy_r":0.2,"profit_factor":1.5,"sample_quality":"EARLY"}}},
+        "trades":[],"method":"Next-bar-open simulation","limitations":"No spread model"
+    })
+    assert "Historical strategy report" in page
+    assert "Sample assessment: EARLY" in page
+    assert "Strategy comparison" in page
+    assert "No orders are placed" in page

@@ -2,22 +2,27 @@ from __future__ import annotations
 
 import os
 from concurrent.futures import ThreadPoolExecutor
+from threading import Lock
 from datetime import datetime, timezone
+import time
 
 import pandas as pd
 import plotly.graph_objects as go
 from dash import Dash, Input, Output, State, dcc, html, no_update
 from flask import jsonify, request
 
-from market_data import fetch_candles, derive_five_minute_candles, MarketDataError
+from market_data import fetch_candles, derive_five_minute_candles, fetch_live_quote, MarketDataError
 from analysis_engine import add_indicators
 from research_engine import build_research
+from top_down_engine import evaluate_top_down
 from multi_timeframe import INTERVALS, read_timeframe
 from ai_research import add_ai_commentary, attach_trade_reading
 from session_engine import build_session_context
 from news_context import fetch_market_news
 from backtest_engine import run_backtest
+from backtest_report import render_backtest_html
 from forward_tracker import record_signal, update_outcomes, performance_summary
+from mt5_trade_journal import record_closed_trade, trade_summary
 
 app = Dash(__name__, title="Gold AI Analyzer • Python", suppress_callback_exceptions=True)
 server = app.server
@@ -26,6 +31,15 @@ BG = "#080d18"
 PANEL = "#111a2b"
 MUTED = "#8d9bb2"
 ACCENT = "#a9b8ff"
+
+# Keep long optional research work off the request-handling thread. A short
+# polling callback publishes completed results without blocking chart refresh.
+_RESEARCH_EXECUTOR = ThreadPoolExecutor(max_workers=2)
+_RESEARCH_LOCK = Lock()
+_RESEARCH_JOBS = {}
+_RESEARCH_COMPLETED = {}
+_RESEARCH_STARTED = {}
+RESEARCH_TIMEOUT_SECONDS = 90
 
 
 def card(children, class_name="panel"):
@@ -50,11 +64,13 @@ app.layout = html.Div([
         card([html.Div("LIVE MARKET DATA", className="eyebrow"),
             html.Div([
                 dcc.Dropdown(id="symbol", options=[{"label":"Gold • XAU/USD","value":"XAU/USD"},{"label":"Bitcoin • BTC/USD","value":"BTC/USD"}], value="XAU/USD", clearable=False),
-                dcc.Dropdown(id="timeframe", options=[{"label":v,"value":k} for k,v in [("1min","M1"),("5min","M5"),("15min","M15"),("30min","M30"),("1h","H1"),("4h","H4"),("1day","D1")]], value="15min", clearable=False),
+                dcc.Dropdown(id="timeframe", options=[{"label":v,"value":k} for k,v in [("1min","M1"),("5min","M5"),("15min","M15"),("30min","M30"),("1h","H1"),("4h","H4"),("1day","D1"),("1week","W1")]], value="15min", clearable=False),
                 dcc.Dropdown(id="mode", options=[{"label":"Scalping","value":"SCALP"},{"label":"Swing","value":"SWING"}], value="SCALP", clearable=False),
                 html.Button("Refresh analysis", id="refresh", n_clicks=0)
             ], className="controls"),
-            html.Div(id="feed-status", className="feed-status")
+            html.Div(id="feed-status", className="feed-status"),
+            html.Div(id="live-quote", className="live-quote-panel",
+                     children="Connecting to live market quote…")
         ]),
         html.Div(id="error-box"),
         html.Div(id="metrics", className="metrics-grid"),
@@ -70,8 +86,31 @@ app.layout = html.Div([
             card([html.Div("TRADING SESSIONS & LIQUIDITY", className="eyebrow"), html.Div(id="session-context")]),
             card([html.Div("TIMELY MARKET NEWS & USD CALENDAR", className="eyebrow"), html.Div(id="news-context")])
         ], className="two-col"),
+        card([
+            html.Div("MT5 TRADE JOURNAL", className="eyebrow"),
+            html.P("Record completed trades from your broker. These results stay separate from feed-based signal observations.", className="muted"),
+            html.Div([
+                dcc.Dropdown(id="mt5-journal-timeframe", options=[{"label":v,"value":v} for v in ["M1","M5","M15","M30","H1","H4","D1","W1"]], value="M1", clearable=False),
+                dcc.Dropdown(id="mt5-journal-side", options=[{"label":"BUY","value":"BUY"},{"label":"SELL","value":"SELL"}], value="BUY", clearable=False),
+                dcc.Input(id="mt5-journal-entry", type="number", placeholder="Entry price", min=0, step="any"),
+                dcc.Input(id="mt5-journal-exit", type="number", placeholder="Exit price", min=0, step="any"),
+                dcc.Input(id="mt5-journal-lots", type="number", placeholder="Lot size", min=0, step="any"),
+                dcc.Input(id="mt5-journal-pnl", type="number", placeholder="Realized P&L (USD)", step="any"),
+                dcc.Input(id="mt5-journal-strategy", type="text", placeholder="Analyzer strategy (optional)"),
+                html.Button("Save completed trade", id="mt5-journal-save", n_clicks=0)
+            ], className="controls"),
+            html.Div(id="mt5-journal-status", className="muted"),
+            html.Div(id="mt5-journal-summary")
+        ], class_name="panel"),
         html.Footer(["GOLD AI ANALYZER • PYTHON EDITION", html.Span("Analysis only • No automated trade execution")])
     ], className="container"),
+    # Refresh while the dashboard is open so forward observations accumulate
+    # without requiring the user to press the manual refresh button.
+    dcc.Interval(id="signal-poll", interval=60 * 1000, n_intervals=0),
+    dcc.Interval(id="research-poll", interval=2 * 1000, n_intervals=0),
+    # Independent lightweight quote polling: 30 seconds = at most 2 requests/minute,
+    # leaving more provider capacity for historical candle and research requests.
+    dcc.Interval(id="quote-poll", interval=30 * 1000, n_intervals=0),
     dcc.Store(id="market-store"),
     dcc.Store(id="research-store")
 ], className="app-shell")
@@ -79,19 +118,20 @@ app.layout = html.Div([
 
 @app.callback(
     Output("market-store","data"), Output("feed-status","children"), Output("error-box","children"),
-    Input("refresh","n_clicks"), State("symbol","value"), State("timeframe","value"), State("mode","value"),
+    Input("refresh","n_clicks"), Input("signal-poll","n_intervals"),
+    State("symbol","value"), State("timeframe","value"), State("mode","value"),
     prevent_initial_call=True
 )
-def refresh_market(n, symbol, timeframe, mode):
+def refresh_market(n, poll_count, symbol, timeframe, mode):
     """Load the selected chart first; never wait for unrelated intervals."""
     try:
         selected_label = next(label for label, interval in INTERVALS.items() if interval == timeframe)
         if selected_label == "M5":
-            m1 = fetch_candles(symbol, "1min", 500)
+            m1 = fetch_candles(symbol, "1min", 500, force=True)
             df = derive_five_minute_candles(m1, 300, symbol)
         else:
             requested = 500 if selected_label == "M1" else 300
-            df = fetch_candles(symbol, timeframe, requested)
+            df = fetch_candles(symbol, timeframe, requested, force=True)
 
         # Only the selected timeframe is calculated in the critical path.
         selected_scan = read_timeframe(df, selected_label)
@@ -106,6 +146,14 @@ def refresh_market(n, symbol, timeframe, mode):
         result["ai_status"] = "LOADING"
         result["ai_commentary"] = "Selected-timeframe analysis is ready. Other timeframe research and AI commentary are loading separately."
         result["brain_research"] = None
+        # A local setup is not a trade permission until the complete top-down scan finishes.
+        result["decision"] = "WAIT"
+        result["signal_tier"] = "WAIT"
+        result["reason"] = "Top-down research is loading. No trade is authorized until Weekly through M1 have been checked."
+        for key in ("entry_low", "entry_high", "stop_loss", "tp1", "tp2", "tp3"):
+            result[key] = None
+        result["strategy"] = "WAIT_FOR_TOP_DOWN_CONFIRMATION"
+        result["top_down"] = {"authorization": "LOADING", "summary": result["reason"], "steps": [], "key_levels": {}}
         result["news_context"] = {
             "status": "LOADING",
             "provider": "Market research feeds",
@@ -115,8 +163,12 @@ def refresh_market(n, symbol, timeframe, mode):
             "note": "News and calendar research are loading separately.",
         }
         result = attach_trade_reading(result, mode)
+        # Current quote is displayed separately from completed-candle analysis.
+        # It is a SiftingIO quote, never represented as a JustMarkets MT5 quote.
+        live_quote = fetch_live_quote(symbol)
         updated = datetime.now(timezone.utc).isoformat()
         payload = {
+            "live_quote": live_quote,
             "candles": df.tail(300).assign(datetime=df.datetime.astype(str)).to_dict("records"),
             "analysis": result,
             "symbol": symbol,
@@ -136,14 +188,42 @@ def refresh_market(n, symbol, timeframe, mode):
 
 
 @app.callback(
-    Output("research-store", "data"),
-    Input("market-store", "data"),
-    prevent_initial_call=True,
+    Output("live-quote", "children"),
+    Input("symbol", "value"),
+    Input("quote-poll", "n_intervals"),
 )
-def enrich_research(data):
-    """Fetch optional context after the selected chart is already visible."""
-    if not data:
-        return None
+def refresh_live_quote(symbol, _poll_count):
+    """Publish the live quote independently of candle and strategy research."""
+    quote = fetch_live_quote(symbol)
+    status = quote.get("status", "UNAVAILABLE")
+    if quote.get("bid") is None:
+        return html.Div([
+            html.Div("LIVE MARKET PRICE", className="eyebrow"),
+            html.Strong("QUOTE UNAVAILABLE"),
+            html.P(quote.get("reason", "Waiting for a valid provider quote."), className="muted"),
+        ])
+    stamp = quote.get("timestamp") or "timestamp unavailable"
+    age = quote.get("age_seconds")
+    age_text = f"{age:.1f}s old" if age is not None else "age unavailable"
+    return html.Div([
+        html.Div([
+            html.Div("LIVE MARKET PRICE • SIFTINGIO", className="eyebrow"),
+            html.Span(status, className="quote-status " + status.lower()),
+        ], className="quote-heading"),
+        html.Div([
+            html.Div([html.Div("BID", className="metric-label"),
+                      html.Div(f"{quote['bid']:.4f}", className="quote-price")]),
+            html.Div([html.Div("ASK", className="metric-label"),
+                      html.Div(f"{quote['ask']:.4f}", className="quote-price")]),
+            html.Div([html.Div("SPREAD", className="metric-label"),
+                      html.Div(f"{quote['spread']:.4f}", className="quote-price")]),
+        ], className="quote-values"),
+        html.P(f"Quote time (UTC): {stamp} • {age_text} • Updates independently every 10 seconds. Not a broker MT5 quote.", className="muted"),
+    ], className="live-quote-inner")
+
+
+def _run_enrichment(data):
+    """Perform optional multi-timeframe and external research away from Dash workers."""
     result = dict(data.get("analysis") or {})
     symbol = data.get("symbol", "XAU/USD")
     mode = data.get("mode", "SCALP")
@@ -159,18 +239,16 @@ def enrich_research(data):
     def fetch_named(item):
         label, interval = item
         try:
-            # Keep the optional M1 scan modest. M5 is derived from real M1 bars.
             return label, fetch_candles(symbol, interval, 500 if label == "M1" else 300), None
         except Exception as exc:
             return label, None, f"{label} data unavailable: {exc}"
 
-    with ThreadPoolExecutor(max_workers=min(6, max(1, len(remaining)))) as pool:
+    # Limit concurrent provider requests to reduce HTTP 429 rate-limit responses.
+    with ThreadPoolExecutor(max_workers=min(3, max(1, len(remaining)))) as pool:
         outcomes = list(pool.map(fetch_named, remaining))
     frames.update({label: frame for label, frame, error in outcomes if frame is not None})
     errors.update({label: error for label, frame, error in outcomes if error})
 
-    # Reuse the selected chart's exact completed candles in background analysis
-    # and forward tracking; this avoids another provider request for that interval.
     selected_frame = pd.DataFrame(data["candles"])
     selected_frame["datetime"] = pd.to_datetime(selected_frame["datetime"], utc=True)
     selected_frame.attrs["quality"] = (data.get("analysis") or {}).get("data_quality", {})
@@ -184,39 +262,81 @@ def enrich_research(data):
         errors["M5"] = "M5 aggregation unavailable because M1 data is missing."
 
     scans = dict(data.get("timeframe_scans") or {})
-    scans.update({label: read_timeframe(frame, label) for label, frame in frames.items()})
     analyses = dict(data.get("timeframe_analyses") or {})
+    for label, frame in frames.items():
+        try:
+            quality = dict(getattr(frame, "attrs", {}).get("quality") or {})
+            if quality and not quality.get("trade_eligible", False):
+                # Do not publish a directional timeframe bias from candles
+                # already flagged stale, closed, malformed or gap-affected.
+                scans[label] = "UNAVAILABLE"
+            else:
+                scans[label] = read_timeframe(frame, label)
+        except Exception as exc:
+            errors[label] = f"{label} scan failed: {exc}"
 
     def analyze_named(item):
         label, frame = item
-        return label, build_research(frame, scans, mode, timeframe_label=label)
+        try:
+            return label, build_research(frame, scans, mode, timeframe_label=label), None
+        except Exception as exc:
+            return label, None, f"{label} analysis failed: {exc}"
 
-    with ThreadPoolExecutor(max_workers=min(6, max(1, len(frames)))) as pool:
-        analyses.update(dict(pool.map(analyze_named, list(frames.items()))))
+    ready_frames = [(label, frame) for label, frame in frames.items() if label in scans]
+    with ThreadPoolExecutor(max_workers=min(6, max(1, len(ready_frames)))) as pool:
+        for label, analysis, error in pool.map(analyze_named, ready_frames):
+            if analysis is not None:
+                analyses[label] = analysis
+            elif error:
+                errors[label] = error
+
+    for label in INTERVALS:
+        if label not in analyses and label not in errors:
+            errors[label] = f"{label} scan did not return a usable result."
 
     if "M15" in frames:
         session_context = build_session_context(
-            frames["M15"], float(frames["M15"]["close"].iloc[-1]),
-            result.get("atr"),
+            frames["M15"], float(frames["M15"]["close"].iloc[-1]), result.get("atr")
         )
     else:
         session_context = {"status": "UNAVAILABLE", "note": errors.get("M15", "M15 candles unavailable.")}
 
+    top_down = evaluate_top_down(scans, frames, analyses, selected_label)
+    result["top_down"] = top_down
+    if top_down["authorization"] != "CONFIRMED":
+        result["decision"] = "WAIT"
+        result["signal_tier"] = "WAIT"
+        result["reason"] = top_down["summary"]
+        for key in ("entry_low", "entry_high", "stop_loss", "tp1", "tp2", "tp3"):
+            result[key] = None
+        result["strategy"] = "WAIT_FOR_TOP_DOWN_CONFIRMATION"
+    else:
+        selected = analyses.get(selected_label, {})
+        for key in ("decision", "signal_tier", "entry_low", "entry_high", "stop_loss", "tp1", "tp2", "tp3", "strategy", "confidence", "reason"):
+            if key in selected:
+                result[key] = selected[key]
     result["timeframe_scans"] = scans
     result["timeframe_errors"] = errors
     result["session_context"] = session_context
-    result["news_context"] = fetch_market_news(symbol)
-    # Forward tracking uses only subsequent completed candles; it never sends orders.
+    result = attach_trade_reading(result, mode)
+    try:
+        result["news_context"] = fetch_market_news(symbol)
+    except Exception as exc:
+        result["news_context"] = {"status": "UNAVAILABLE", "error": f"News research unavailable: {exc}", "articles": []}
+
     for label, frame in frames.items():
         try:
             update_outcomes(symbol, label, frame)
             candle_time = pd.Timestamp(frame["datetime"].iloc[-1]).isoformat()
             record_signal(symbol, label, candle_time, analyses.get(label, {}))
         except Exception:
-            # A journal write failure must never break market analysis.
             pass
     result["forward_performance"] = performance_summary(symbol)
-    result = add_ai_commentary(result, symbol, data.get("timeframe", "15min"), mode)
+    try:
+        result = add_ai_commentary(result, symbol, data.get("timeframe", "15min"), mode)
+    except Exception:
+        result["ai_status"] = "UNAVAILABLE"
+        result["ai_commentary"] = "Optional AI commentary is unavailable; deterministic analysis remains available."
     return {
         "updated": data.get("updated"),
         "analysis": result,
@@ -225,6 +345,90 @@ def enrich_research(data):
         "timeframe_errors": errors,
     }
 
+
+@app.callback(
+    Output("research-store", "data"),
+    Input("market-store", "data"),
+    Input("research-poll", "n_intervals"),
+    prevent_initial_call=True,
+)
+def enrich_research(data, poll_count):
+    """Queue optional research and publish it only after it has completed."""
+    if not data:
+        return no_update
+    key = f"{data.get('symbol')}|{data.get('timeframe')}"
+    token = data.get("updated")
+    if not token:
+        return no_update
+
+    with _RESEARCH_LOCK:
+        job = _RESEARCH_JOBS.get(key)
+        if job and job[0] == token:
+            future = job[1]
+            if not future.done():
+                started = _RESEARCH_STARTED.get(key, time.monotonic())
+                if time.monotonic() - started >= RESEARCH_TIMEOUT_SECONDS:
+                    _RESEARCH_COMPLETED[key] = token
+                    return {
+                        "updated": token,
+                        "analysis": {"ai_status":"TIMEOUT",
+                                     "ai_commentary":"Background research exceeded 90 seconds. Refresh to retry; selected-timeframe data remains available."},
+                        "timeframe_scans": {},
+                        "timeframe_analyses": {},
+                        "timeframe_errors": {label: f"{label} research timed out after 90 seconds. Refresh to retry." for label in INTERVALS},
+                        "session_context": {"status":"UNAVAILABLE","note":"Background research timed out."},
+                        "news_context": {"status":"UNAVAILABLE","articles":[],"error":"Research timed out; no news conclusion is available."}
+                    }
+                return no_update
+            _RESEARCH_JOBS.pop(key, None)
+            _RESEARCH_STARTED.pop(key, None)
+            try:
+                result = future.result()
+            except Exception as exc:
+                _RESEARCH_COMPLETED[key] = token
+                return {
+                    "updated": token,
+                    "analysis": {
+                        "timeframe_errors": {"RESEARCH": f"Background research failed: {exc}"},
+                        "session_context": {"status": "UNAVAILABLE", "note": "Background research failed."},
+                        "news_context": {"status": "UNAVAILABLE", "articles": [], "note": "Background research failed."},
+                        "ai_status": "UNAVAILABLE",
+                        "ai_commentary": "Background research failed; selected-timeframe analysis remains available."
+                    },
+                    "timeframe_scans": {},
+                    "timeframe_analyses": {},
+                    "timeframe_errors": {label: f"Research failed: {exc}" for label in INTERVALS}
+                }
+            _RESEARCH_COMPLETED[key] = token
+            return result
+
+        if job and not job[1].done():
+            # Do not leave timeframe cards in LOADING indefinitely when a provider
+            # or optional research task stalls. Preserve the running job and report
+            # the timeout; the next refresh can publish a new token after it ends.
+            started = _RESEARCH_STARTED.get(key, time.monotonic())
+            if time.monotonic() - started >= RESEARCH_TIMEOUT_SECONDS:
+                _RESEARCH_COMPLETED[key] = token
+                return {
+                    "updated": token,
+                    "analysis": {"ai_status":"TIMEOUT",
+                                 "ai_commentary":"Background research exceeded 90 seconds. Refresh to retry; selected-timeframe data remains available."},
+                    "timeframe_scans": {},
+                    "timeframe_analyses": {},
+                    "timeframe_errors": {label: f"{label} research timed out after 90 seconds. Refresh to retry." for label in INTERVALS},
+                    "session_context": {"status":"UNAVAILABLE","note":"Background research timed out."},
+                    "news_context": {"status":"UNAVAILABLE","articles":[],"error":"Research timed out; no news conclusion is available."}
+                }
+            return no_update
+        if job and job[1].done():
+            _RESEARCH_JOBS.pop(key, None)
+
+        if _RESEARCH_COMPLETED.get(key) == token:
+            return no_update
+        future = _RESEARCH_EXECUTOR.submit(_run_enrichment, dict(data))
+        _RESEARCH_JOBS[key] = (token, future)
+        _RESEARCH_STARTED[key] = time.monotonic()
+    return no_update
 
 @app.callback(
     Output("chart","figure"), Output("metrics","children"), Output("decision-card","children"),
@@ -310,10 +514,27 @@ def render_market(data, research_data=None):
                 metric("STOP LOSS", f"{reading['stop_loss']:.2f}"),
                 metric("TAKE PROFIT 1", f"{reading['tp1']:.2f}"),
                 metric("TAKE PROFIT 2", f"{reading['tp2']:.2f}"),
-                metric("TAKE PROFIT 3", f"{reading['tp3']:.2f}")
+                metric("TAKE PROFIT 3", f"{reading['tp3']:.2f}"),
+                metric("RISK : REWARD TO TP1",
+                    (f"1 : {abs(reading['tp1'] - reading['entry']) / abs(reading['entry'] - reading['stop_loss']):.2f}"
+                     if abs(reading['entry'] - reading['stop_loss']) > 0 else "—"),
+                    "Calculated from entry-zone midpoint")
             ], className="metrics-grid"),
             html.P(reading.get("instruction", ""), className="muted"),
-            html.P(f"Evidence confidence: {a.get('confidence', 'N/A')}% • Not a probability of profit.", className="muted")
+            html.Div([
+                html.Div("MT5 MANUAL ORDER PLAN", className="eyebrow"),
+                html.P("Three separate positions • 0.01 lot each • 0.03 lots total", className="muted"),
+                html.Table([
+                    html.Thead(html.Tr([html.Th("POSITION"), html.Th("VOLUME"), html.Th("STOP LOSS"), html.Th("TAKE PROFIT")])),
+                    html.Tbody([
+                        html.Tr([html.Td(f"{reading_decision} 1"), html.Td("0.01"), html.Td(f"{reading['stop_loss']:.2f}"), html.Td(f"{reading['tp1']:.2f}")]),
+                        html.Tr([html.Td(f"{reading_decision} 2"), html.Td("0.01"), html.Td(f"{reading['stop_loss']:.2f}"), html.Td(f"{reading['tp2']:.2f}")]),
+                        html.Tr([html.Td(f"{reading_decision} 3"), html.Td("0.01"), html.Td(f"{reading['stop_loss']:.2f}"), html.Td(f"{reading['tp3']:.2f}")]),
+                    ])
+                ], className="data-table"),
+                html.P("Enter each position manually in MT5 using the same valid entry zone. Check the broker's minimum volume, volume step, spread and margin first. These are instructions only; no orders are sent.", className="muted")
+            ], className="ai-note"),
+            html.P(f"Evidence confidence: {a.get('confidence', 'N/A')}% • Evidence score, not a probability of profit.", className="muted")
         ])
     else:
         plan.append(html.Ul([html.Li(item) for item in reading.get("next_steps", [])]))
@@ -322,40 +543,152 @@ def render_market(data, research_data=None):
     quality = a.get("data_quality") or {}
     q_status = quality.get("status", "NOT REPORTED")
     q_notes = quality.get("issues", []) + quality.get("warnings", [])
+    latest_candle = quality.get("latest_candle_open") or quality.get("latest_candle")
+    expected_close = quality.get("expected_candle_close")
+    age_seconds = quality.get("age_seconds")
+    age_text = f"{age_seconds/60:.1f} minutes after candle close" if age_seconds is not None else "age unavailable"
+    missing_opens = quality.get("missing_candle_opens", [])
+    missing_text = (
+        "Missing candle opens (UTC): " + ", ".join(missing_opens[:5])
+        + (f" • plus {len(missing_opens)-5} more" if len(missing_opens)>5 else "")
+        if missing_opens else "No expected candle opens are missing."
+    )
+    quote = data.get("live_quote") or {}
+    quote_text = (
+        f"SiftingIO live quote: Bid {quote.get('bid', '—')} • Ask {quote.get('ask', '—')} • "
+        f"Spread {quote.get('spread', '—')} • Quote age {quote.get('age_seconds', '—')} sec • "
+        f"Quote time (UTC): {quote.get('timestamp') or 'unavailable'} • Status: {quote.get('status', 'UNAVAILABLE')}"
+        if quote.get("bid") is not None else
+        f"SiftingIO live quote unavailable: {quote.get('reason', 'No quote returned.')}"
+    )
+    provider_as_of = quality.get("provider_as_of") or "not supplied"
+    provider_age = quality.get("provider_as_of_age_seconds")
+    provider_age_text = f"{provider_age/60:.1f} min old" if provider_age is not None else "age unavailable"
     details.append(html.Div([html.Div("DATA QUALITY", className="eyebrow"),
         html.Strong(f"{q_status} • {quality.get('bars', len(df))} candles • {quality.get('gap_count', 0)} gaps"),
+        html.P(f"Historical source: SiftingIO • Feed symbol: {quality.get('provider_symbol', data.get('symbol','XAU/USD').replace('/',''))} • Latest candle OPEN (UTC): {latest_candle or 'unavailable'} • Expected CLOSE (UTC): {expected_close or 'unavailable'} • Age after close: {age_text}", className="muted"),
+        html.P(f"Provider snapshot as_of (UTC): {provider_as_of} • Snapshot age: {provider_age_text} • Bars returned: {quality.get('provider_bars_returned', 'unknown')} • Response Date: {quality.get('response_date', 'not supplied')}", className="muted"),
+        html.P(f"Gap events: {quality.get('gap_count', 0)} • Missing expected candles: {quality.get('missing_candle_count', 0)} • {missing_text}", className="muted"),
+        html.P(quote_text + " • This is a SiftingIO quote, not a JustMarkets MT5 quote.", className="muted"),
         html.P("; ".join(q_notes) if q_notes else "OHLC bounds and freshness checks passed for the selected candle series.", className="muted")], className="ai-note"))
     perf = a.get("forward_performance") or performance_summary(data.get("symbol"))
-    details.append(html.Div([html.Div("FORWARD SIGNAL TRACKING", className="eyebrow"),
-        html.P(f"Signals {perf.get('total_signals',0)} • Open {perf.get('open_signals',0)} • Closed {perf.get('closed_signals',0)} • Wins {perf.get('wins',0)} • Losses {perf.get('losses',0)}"),
-        html.P((f"Observed win rate: {perf['win_rate_pct']}% • simulated candle outcomes, not broker fills." if perf.get("win_rate_pct") is not None else "Not enough closed forward signals to calculate a win rate."), className="muted")], className="ai-note"))
-    from urllib.parse import quote
-    backtest_url = f"/backtest?symbol={quote(data.get('symbol','XAU/USD'))}&timeframe={quote(data.get('selected_label','M15'))}&mode={quote(data.get('mode','SCALP'))}"
-    details.append(html.P([html.A("Open historical backtest report", href=backtest_url, target="_blank")], className="muted"))
-    independent_rows = []
-    for label, reading in data.get("timeframe_analyses", {}).items():
-        side = reading.get("decision", "WAIT")
-        if side in ("BUY", "SELL") and reading.get("entry_low") is not None:
-            summary = (f"Entry {reading['entry_low']:.2f}–{reading['entry_high']:.2f} • "
-                       f"SL {reading['stop_loss']:.2f} • TP1 {reading['tp1']:.2f} / "
-                       f"TP2 {reading['tp2']:.2f} / TP3 {reading['tp3']:.2f}")
+    perf_summary = [
+        html.Div("LIVE SIGNAL OBSERVATIONS", className="eyebrow"),
+        html.Div([
+            metric("RECORDED SIGNALS", str(perf.get("total_signals", 0))),
+            metric("ENTRY ZONE TOUCHED", str(perf.get("entry_touched_open", 0) + perf.get("target_touched", 0) + perf.get("stop_touched", 0) + perf.get("ambiguous", 0))),
+            metric("TARGET / STOP TOUCHED", f"{perf.get('target_touched', 0)} / {perf.get('stop_touched', 0)}"),
+            metric("OBSERVED TARGET RATE", f"{perf['observed_target_rate_pct']}%" if perf.get("observed_target_rate_pct") is not None else "—",
+                   "Resolved level touches only")
+        ], className="metrics-grid"),
+        html.P(f"Unfilled signals: {perf.get('unfilled_signals', 0)} • Entry touched, still open: {perf.get('entry_touched_open', 0)} • Ambiguous OHLC sequence: {perf.get('ambiguous', 0)} • Legacy simulated records excluded: {perf.get('legacy_unverified', 0)}", className="muted")
+    ]
+    if perf.get("by_strategy"):
+        perf_summary.append(html.H4("BY STRATEGY"))
+        for strategy, stats in perf["by_strategy"].items():
+            rate = f"{stats['observed_target_rate_pct']}% target-touch rate" if stats.get("observed_target_rate_pct") is not None else "No resolved observations"
+            perf_summary.append(html.Div([
+                html.Strong(strategy.replace("_", " ")),
+                html.P(f"{stats['signals']} signals • {stats['targets']} target touches • {stats['stops']} stop touches • {stats['ambiguous']} ambiguous • {rate}", className="muted")
+            ], className="session-row"))
+    if perf.get("by_timeframe"):
+        perf_summary.append(html.H4("BY TIMEFRAME"))
+        for tf, stats in perf["by_timeframe"].items():
+            rate = f"{stats['observed_target_rate_pct']}% target-touch rate" if stats.get("observed_target_rate_pct") is not None else "No resolved observations"
+            perf_summary.append(html.Div([
+                html.Strong(tf),
+                html.P(f"{stats['signals']} signals • {stats['targets']} target touches • {stats['stops']} stop touches • {stats['ambiguous']} ambiguous • {rate}", className="muted")
+            ], className="session-row"))
+    perf_summary.append(html.P(perf.get("note", ""), className="muted"))
+    details.append(html.Div(perf_summary, className="ai-note"))
+    independent_cards = []
+    top_down = a.get("top_down") or {}
+    timeframe_order = ["W1", "D1", "H4", "H1", "M30", "M15", "M5", "M1"]
+    timeframe_analyses = data.get("timeframe_analyses", {})
+    timeframe_errors = data.get("timeframe_errors", {})
+    for label in timeframe_order:
+        scan = timeframe_analyses.get(label)
+        if scan:
+            side = scan.get("decision", "WAIT")
+            side_colour = "#40d99a" if side == "BUY" else "#ff718b" if side == "SELL" else "#f5c96a"
+            display_side = f"{side} • LOCAL ONLY" if side in ("BUY", "SELL") else side
+            levels = []
+            if side in ("BUY", "SELL") and scan.get("entry_low") is not None:
+                entry_mid = (float(scan["entry_low"]) + float(scan["entry_high"])) / 2
+                risk = abs(entry_mid - float(scan["stop_loss"]))
+                rr = abs(float(scan["tp1"]) - entry_mid) / risk if risk else None
+                level_prefix = "LOCAL CANDIDATE • NOT FINAL — "
+                levels = [
+                    html.P(level_prefix + f"Entry zone  {scan['entry_low']:.2f} – {scan['entry_high']:.2f}"),
+                    html.P(level_prefix + f"Stop loss  {scan['stop_loss']:.2f}   •   TP1  {scan['tp1']:.2f}"),
+                    html.P(level_prefix + (f"TP2  {scan['tp2']:.2f}   •   TP3  {scan['tp3']:.2f}   •   R:R  1:{rr:.2f}" if rr is not None else "Risk/reward unavailable"))
+                ]
+            else:
+                levels = [html.P(scan.get("reason", "No validated local setup."), className="muted")]
+            independent_cards.append(html.Div([
+                html.Div([html.Strong(label), html.Strong(display_side, style={"color": side_colour})],
+                         className="timeframe-card-head"),
+                html.P(f"{scan.get('strategy', 'WAIT_FOR_CONFIRMATION').replace('_', ' ')} • "
+                       f"{scan.get('market_regime', 'Regime unavailable')}", className="muted"),
+                *levels,
+                html.P(f"Evidence score {scan.get('confidence', '—')}% • not a win probability", className="muted"),
+                html.P(
+                    f"Candle open (UTC): {(scan.get('data_quality') or {}).get('latest_candle_open') or (scan.get('data_quality') or {}).get('latest_candle') or 'timestamp unavailable'} • "
+                    f"Expected close: {(scan.get('data_quality') or {}).get('expected_candle_close') or 'unavailable'} • "
+                    f"Age after close: {((scan.get('data_quality') or {}).get('age_seconds')/60):.1f} min" 
+                    if (scan.get('data_quality') or {}).get('age_seconds') is not None
+                    else "Candle age unavailable; verify feed freshness.",
+                    className="muted"
+                )
+            ], className="timeframe-card"))
+        elif label in timeframe_errors:
+            independent_cards.append(html.Div([
+                html.Div([html.Strong(label), html.Strong("UNAVAILABLE", className="unavailable")],
+                         className="timeframe-card-head"),
+                html.P(timeframe_errors[label], className="muted")
+            ], className="timeframe-card"))
         else:
-            summary = reading.get("reason", "Insufficient local evidence.")
-        independent_rows.append(html.Div([
-            html.Strong(f"{label} • {side}"),
-            html.P(summary, className="muted")
+            independent_cards.append(html.Div([
+                html.Div([html.Strong(label), html.Strong("LOADING", className="muted")],
+                         className="timeframe-card-head"),
+                html.P("Independent scan has not returned yet.", className="muted")
+            ], className="timeframe-card"))
+    top_down_rows = []
+    for step in top_down.get("steps", []):
+        top_down_rows.append(html.Div([
+            html.Strong(f"{step['timeframe']} • {step['bias']}"),
+            html.Span(step["answer"]),
+            html.P(step["question"], className="muted")
         ], className="session-row"))
-    for label, error in data.get("timeframe_errors", {}).items():
-        independent_rows.append(html.Div([
-            html.Strong(f"{label} • DATA UNAVAILABLE"),
-            html.P(error, className="muted")
-        ], className="session-row"))
+    level_rows = []
+    for label, levels in (top_down.get("key_levels") or {}).items():
+        level_rows.append(html.P(
+            f"{label} • 20-candle range high {levels['range_high']:.2f} / low {levels['range_low']:.2f} • latest close {levels['latest_close']:.2f}",
+            className="muted"))
+    stage = top_down.get("stage", top_down.get("authorization", "WAIT"))
+    aligned = top_down.get("aligned") or {}
+    aligned_path = aligned.get("path", [])
+    conflicts = aligned.get("conflicts", [])
+    stage_note = (
+        "Aligned path: " + (" → ".join(aligned_path) if aligned_path else "waiting for a directional reading")
+        + " • Conflicts: " + (", ".join(conflicts) if conflicts else "none detected")
+    )
     details.append(html.Div([
-        html.Div("INDEPENDENT TIMEFRAME SETUPS", className="eyebrow"),
-        html.P("Each timeframe makes its own decision. Other timeframes are context, not permission.", className="muted"),
-        html.Div(independent_rows)
+        html.Div("STAGED TOP-DOWN TRADE PERMISSION", className="eyebrow"),
+        html.Strong(stage),
+        html.P(top_down.get("summary", "Waiting for timeframe research."), className="muted"),
+        html.P(stage_note, className="muted"),
+        *top_down_rows,
+        html.H4("HIGHER-TIMEFRAME KEY LEVELS"),
+        *(level_rows or [html.P("Weekly, daily and H4 levels are not available yet.", className="muted")]),
+        html.P(top_down.get("method", ""), className="muted")
     ], className="ai-note"))
-    details.append(html.P("Rule-based analysis • Historical backtest available • Simulated results only • No orders are placed.",className="disclaimer"))
+    details.append(html.Div([
+        html.Div("INDEPENDENT TIMEFRAME RESEARCH", className="eyebrow"),
+        html.P("Independent timeframe readings are research candidates only. Unless top-down permission is CONFIRMED, BUY/SELL labels and all displayed levels are provisional and are NOT trade authorization.", className="muted"),
+        html.Div(independent_cards, className="timeframe-grid")
+    ], className="ai-note"))
+    details.append(html.P("Rule-based analysis • Live signals observed against subsequent completed market candles • No broker orders or automated execution.",className="disclaimer"))
     indicators = html.Ul([html.Li(f"EMA 20: {x.ema20.iloc[-1]:.2f}"),html.Li(f"EMA 50: {x.ema50.iloc[-1]:.2f}"),
         html.Li(f"EMA 200: {x.ema200.iloc[-1]:.2f}"),html.Li(f"RSI 14: {rsi_display}"),
         html.Li(f"ATR 14: {atr_display}"),
@@ -439,6 +772,27 @@ def render_market(data, research_data=None):
     return fig, metrics, card(details), indicators, patterns, html.Div(session_cards), html.Div(news_cards)
 
 
+@server.get("/backtest/report")
+def backtest_report_page():
+    """Human-readable report; the existing JSON /backtest API remains unchanged."""
+    symbol=request.args.get("symbol","XAU/USD")
+    label=request.args.get("timeframe","M15").upper()
+    mode=request.args.get("mode","SCALP").upper()
+    if symbol not in ("XAU/USD","BTC/USD") or label not in INTERVALS or mode not in ("SCALP","SWING"):
+        return "Unsupported symbol, timeframe or mode.",400
+    try:
+        if label=="M5":
+            source=fetch_candles(symbol,"1min",1500)
+            frame=derive_five_minute_candles(source,300,symbol)
+        else:
+            frame=fetch_candles(symbol,INTERVALS[label],600)
+        report=run_backtest(frame,label,mode,max_signals=50,warmup=220)
+        report.update({"symbol":symbol,"timeframe":label,"mode":mode,"candles_tested":len(frame)})
+        return render_backtest_html(report)
+    except Exception as exc:
+        return f"Historical report unavailable: {str(exc)}",503
+
+
 @server.get("/backtest")
 def backtest_report():
     symbol=request.args.get("symbol","XAU/USD")
@@ -471,6 +825,49 @@ def forward_performance():
 @server.get("/health")
 def health():
     return jsonify({"status":"ok","application":"Gold AI Analyzer Python Edition","data_validation":"enabled","historical_backtest":"available","forward_tracking":"available"})
+
+
+@app.callback(
+    Output("mt5-journal-status", "children"),
+    Output("mt5-journal-summary", "children"),
+    Input("mt5-journal-save", "n_clicks"),
+    State("mt5-journal-timeframe", "value"),
+    State("mt5-journal-side", "value"),
+    State("mt5-journal-entry", "value"),
+    State("mt5-journal-exit", "value"),
+    State("mt5-journal-lots", "value"),
+    State("mt5-journal-pnl", "value"),
+    State("mt5-journal-strategy", "value"),
+    prevent_initial_call=True,
+)
+def save_mt5_journal_trade(n_clicks, timeframe, side, entry, exit_price, lots, pnl, strategy):
+    if not n_clicks:
+        return no_update, no_update
+    try:
+        if any(value is None for value in (entry, exit_price, lots, pnl)):
+            raise ValueError("Enter entry, exit, lot size and realized P&L after the trade is closed.")
+        record_closed_trade(
+            timeframe=timeframe, side=side, entry_price=entry, exit_price=exit_price,
+            lot_size=lots, realized_pnl=pnl, strategy=strategy or "",
+        )
+        summary = trade_summary("XAU/USD")
+        setup_lines = [
+            html.P(f"{key}: {value['trades']} trades • {value['wins']} wins • Net P&L ${value['net_pnl']:.2f}")
+            for key, value in summary["by_setup"].items()
+        ]
+        summary_view = html.Div([
+            html.Div([
+                metric("CLOSED MT5 TRADES", str(summary["total_trades"])),
+                metric("WIN RATE", f"{summary['win_rate_pct']}%" if summary["win_rate_pct"] is not None else "—"),
+                metric("NET REALIZED P&L", f"${summary['net_pnl']:.2f}"),
+                metric("WINS / LOSSES", f"{summary['wins']} / {summary['losses']}"),
+            ], className="metrics-grid"),
+            *setup_lines,
+            html.P(summary["note"], className="muted"),
+        ])
+        return "Completed MT5 trade saved.", summary_view
+    except Exception as exc:
+        return f"Trade not saved: {exc}", no_update
 
 
 if __name__ == "__main__":

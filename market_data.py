@@ -27,11 +27,56 @@ SYMBOLS = {
 }
 
 _CACHE: dict[tuple[str, str, int], tuple[float, pd.DataFrame]] = {}
-_CACHE_TTL_SECONDS = 90
+_CACHE_TTL_BY_INTERVAL = {
+    "1min": 30, "5min": 45, "15min": 90, "30min": 90,
+    "1h": 180, "4h": 300, "1day": 600, "1week": 1800,
+}
+_QUOTE_CACHE: dict[str, tuple[float, dict]] = {}
+_QUOTE_CACHE_TTL_SECONDS = 20
 
 
 class MarketDataError(RuntimeError):
     pass
+
+
+def fetch_live_quote(symbol: str = "XAU/USD") -> dict:
+    """Fetch a current SiftingIO top-of-book quote separately from historical candles."""
+    cached = _QUOTE_CACHE.get(symbol)
+    if cached and time.monotonic() - cached[0] < _QUOTE_CACHE_TTL_SECONDS:
+        return dict(cached[1])
+    api_key = os.getenv("SIFTING_API_KEY", "").strip()
+    if not api_key:
+        return {"status": "UNAVAILABLE", "reason": "SIFTING_API_KEY is not configured."}
+    try:
+        venue, provider_symbol = _route_for_symbol(symbol)
+        response = requests.get(
+            f"https://api.sifting.io/v1/last/quote/{venue}/{provider_symbol}",
+            headers={"X-API-Key": api_key, "Accept": "application/json", "Accept-Encoding": "gzip"},
+            timeout=5,
+        )
+        if not response.ok:
+            return {"status": "UNAVAILABLE", "reason": f"SiftingIO quote HTTP {response.status_code}."}
+        payload = response.json()
+        stamp = payload.get("t")
+        quote_time = pd.to_datetime(stamp, unit="ms", utc=True, errors="coerce") if stamp is not None else pd.NaT
+        now = pd.Timestamp.now(tz="UTC")
+        age = max(0.0, (now - quote_time).total_seconds()) if pd.notna(quote_time) else None
+        bid = pd.to_numeric(payload.get("b"), errors="coerce")
+        ask = pd.to_numeric(payload.get("a"), errors="coerce")
+        if pd.isna(bid) or pd.isna(ask) or bid <= 0 or ask < bid:
+            return {"status": "UNAVAILABLE", "reason": "Quote response did not contain valid bid/ask values."}
+        result = {
+            "status": "FRESH" if age is not None and age <= 120 else "STALE" if age is not None else "TIME_UNKNOWN",
+            "symbol": payload.get("s", provider_symbol), "bid": float(bid), "ask": float(ask),
+            "spread": round(float(ask - bid), 6),
+            "timestamp": quote_time.isoformat() if pd.notna(quote_time) else None,
+            "age_seconds": round(age, 1) if age is not None else None,
+            "source": "SiftingIO live quote; not broker MT5 quote",
+        }
+        _QUOTE_CACHE[symbol] = (time.monotonic(), result)
+        return result
+    except (requests.RequestException, ValueError, TypeError) as exc:
+        return {"status": "UNAVAILABLE", "reason": f"Live quote request failed: {exc}"}
 
 
 def _route_for_symbol(symbol: str) -> tuple[str, str]:
@@ -139,16 +184,53 @@ def _derive_five_minute(symbol: str, outputsize: int) -> pd.DataFrame:
     return frame
 
 
-def fetch_candles(symbol: str = "XAU/USD", interval: str = "15min", outputsize: int = 300) -> pd.DataFrame:
+def derive_weekly_candles(daily: pd.DataFrame, outputsize: int = 100, symbol: str = "XAU/USD") -> pd.DataFrame:
+    """Build W1 candles from complete, genuine daily OHLCV weeks only."""
+    if daily is None or daily.empty:
+        raise MarketDataError("Weekly candles require real completed daily candles.")
+    daily_quality = dict(getattr(daily, "attrs", {}).get("quality") or {})
+    if daily_quality.get("issues"):
+        raise MarketDataError("Weekly aggregation blocked because the daily source has malformed or invalid candle data.")
+    # Do not reject all weekly history because of older daily gaps. Each week
+    # below is independently admitted only when all expected source sessions
+    # are present; incomplete weeks are omitted, never filled or interpolated.
+    x = daily.copy()
+    x["datetime"] = pd.to_datetime(x["datetime"], utc=True)
+    x["week_start"] = x["datetime"].dt.to_period("W-SUN").dt.start_time.dt.tz_localize("UTC")
+    expected_days = 5 if symbol == "XAU/USD" else 7
+    grouped = x.groupby("week_start", sort=True).agg(
+        open=("open", "first"), high=("high", "max"), low=("low", "min"),
+        close=("close", "last"), volume=("volume", "sum"), source_bars=("close", "count"))
+    grouped = grouped.loc[grouped["source_bars"] == expected_days].drop(columns=["source_bars"])
+    # The weekly candle is usable only after its full calendar week has ended.
+    grouped = grouped.loc[grouped.index + pd.Timedelta(days=7) <= pd.Timestamp.now(tz="UTC")]
+    frame = grouped.reset_index().rename(columns={"week_start": "datetime"}).tail(int(outputsize)).reset_index(drop=True)
+    if len(frame) < 50:
+        raise MarketDataError(f"Only {len(frame)} complete weekly candles are available; at least 50 are required.")
+    frame.attrs["quality"] = assess_candles(frame, "1week", symbol=symbol)
+    return frame
+
+
+def fetch_candles(symbol: str = "XAU/USD", interval: str = "15min", outputsize: int = 300, force: bool = False) -> pd.DataFrame:
+    cache_ttl = _CACHE_TTL_BY_INTERVAL.get(interval, 30)
+    if interval == "1week":
+        cache_key = (symbol, interval, outputsize)
+        cached = _CACHE.get(cache_key)
+        if not force and cached and time.monotonic() - cached[0] < cache_ttl:
+            return cached[1].copy()
+        daily = fetch_candles(symbol, "1day", max(400, int(outputsize) * 7))
+        frame = derive_weekly_candles(daily, outputsize, symbol)
+        _CACHE[cache_key] = (time.monotonic(), frame.copy())
+        return frame
     if interval == "5min":
         cache_key = (symbol, interval, outputsize)
         cached = _CACHE.get(cache_key)
-        if cached and time.monotonic() - cached[0] < _CACHE_TTL_SECONDS:
+        if not force and cached and time.monotonic() - cached[0] < cache_ttl:
             return cached[1].copy()
         return _derive_five_minute(symbol, outputsize)
     cache_key = (symbol, interval, outputsize)
     cached = _CACHE.get(cache_key)
-    if cached and time.monotonic() - cached[0] < _CACHE_TTL_SECONDS:
+    if not force and cached and time.monotonic() - cached[0] < cache_ttl:
         return cached[1].copy()
 
     api_key = os.getenv("SIFTING_API_KEY", "").strip()
@@ -230,6 +312,19 @@ def fetch_candles(symbol: str = "XAU/USD", interval: str = "15min", outputsize: 
     quality = assess_candles(frame, interval, symbol=symbol)
     if quality["status"] == "INVALID":
         raise MarketDataError("Market data failed integrity checks: " + "; ".join(quality["issues"]))
+    meta = payload.get("meta") if isinstance(payload.get("meta"), dict) else {}
+    quality["provider_as_of"] = meta.get("as_of")
+    quality["provider_symbol"] = meta.get("symbol", provider_symbol)
+    quality["provider_interval"] = meta.get("interval", provider_interval)
+    quality["provider_bars_returned"] = len(payload.get("data", []))
+    quality["request_end_utc"] = now.isoformat()
+    quality["response_date"] = response.headers.get("Date")
+    quality["response_age_header"] = response.headers.get("Age")
+    if meta.get("as_of"):
+        provider_as_of = pd.to_datetime(meta.get("as_of"), utc=True, errors="coerce")
+        quality["provider_as_of_age_seconds"] = round(max(0.0, (pd.Timestamp.now(tz="UTC") - provider_as_of).total_seconds()), 1) if pd.notna(provider_as_of) else None
+    else:
+        quality["provider_as_of_age_seconds"] = None
     frame.attrs["quality"] = quality
     _CACHE[cache_key] = (time.monotonic(), frame.copy())
     return frame
