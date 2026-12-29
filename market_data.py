@@ -27,9 +27,12 @@ SYMBOLS = {
 }
 
 _CACHE: dict[tuple[str, str, int], tuple[float, pd.DataFrame]] = {}
-_CACHE_TTL_SECONDS = 30
+_CACHE_TTL_BY_INTERVAL = {
+    "1min": 30, "5min": 45, "15min": 90, "30min": 90,
+    "1h": 180, "4h": 300, "1day": 600, "1week": 1800,
+}
 _QUOTE_CACHE: dict[str, tuple[float, dict]] = {}
-_QUOTE_CACHE_TTL_SECONDS = 5
+_QUOTE_CACHE_TTL_SECONDS = 20
 
 
 class MarketDataError(RuntimeError):
@@ -208,11 +211,12 @@ def derive_weekly_candles(daily: pd.DataFrame, outputsize: int = 100, symbol: st
     return frame
 
 
-def fetch_candles(symbol: str = "XAU/USD", interval: str = "15min", outputsize: int = 300) -> pd.DataFrame:
+def fetch_candles(symbol: str = "XAU/USD", interval: str = "15min", outputsize: int = 300, force: bool = False) -> pd.DataFrame:
+    cache_ttl = _CACHE_TTL_BY_INTERVAL.get(interval, 30)
     if interval == "1week":
         cache_key = (symbol, interval, outputsize)
         cached = _CACHE.get(cache_key)
-        if cached and time.monotonic() - cached[0] < _CACHE_TTL_SECONDS:
+        if not force and cached and time.monotonic() - cached[0] < cache_ttl:
             return cached[1].copy()
         daily = fetch_candles(symbol, "1day", max(400, int(outputsize) * 7))
         frame = derive_weekly_candles(daily, outputsize, symbol)
@@ -221,12 +225,12 @@ def fetch_candles(symbol: str = "XAU/USD", interval: str = "15min", outputsize: 
     if interval == "5min":
         cache_key = (symbol, interval, outputsize)
         cached = _CACHE.get(cache_key)
-        if cached and time.monotonic() - cached[0] < _CACHE_TTL_SECONDS:
+        if not force and cached and time.monotonic() - cached[0] < cache_ttl:
             return cached[1].copy()
         return _derive_five_minute(symbol, outputsize)
     cache_key = (symbol, interval, outputsize)
     cached = _CACHE.get(cache_key)
-    if cached and time.monotonic() - cached[0] < _CACHE_TTL_SECONDS:
+    if not force and cached and time.monotonic() - cached[0] < cache_ttl:
         return cached[1].copy()
 
     api_key = os.getenv("SIFTING_API_KEY", "").strip()

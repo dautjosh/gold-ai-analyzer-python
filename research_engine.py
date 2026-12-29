@@ -33,6 +33,65 @@ def _candidate_direction(name: str, ema_bias: str, fib: dict, smc: dict, pattern
     return "NEUTRAL"
 
 
+
+def _select_entry_zone(x, atr: float, direction: str, current: float, smc: dict, fib: dict) -> dict | None:
+    """Select a nearby directional pullback zone from completed-candle evidence."""
+    ema20 = float(x.iloc[-1].ema20)
+    candidates = []
+
+    def add_zone(low, high, basis, structural=False, padding=0.0):
+        try:
+            low, high = float(low) - padding, float(high) + padding
+        except (TypeError, ValueError):
+            return
+        if not (math.isfinite(low) and math.isfinite(high)) or low <= 0 or high <= low:
+            return
+        if high - low > atr * 0.9:
+            return
+        midpoint = (low + high) / 2.0
+        if direction == "BUY" and midpoint > current + atr * 0.15:
+            return
+        if direction == "SELL" and midpoint < current - atr * 0.15:
+            return
+        distance = max(0.0, current - high) if direction == "BUY" else max(0.0, low - current)
+        if distance > atr * 1.5:
+            return
+        ema_distance = abs(midpoint - ema20)
+        score = distance / atr + 0.35 * ema_distance / atr - (0.12 if structural else 0.0)
+        candidates.append({
+            "low": low, "high": high, "basis": basis,
+            "distance_atr": round(distance / atr, 3), "score": score,
+        })
+
+    # EMA20 is the baseline pullback reference, not an automatic market entry.
+    add_zone(ema20 - atr * 0.12, ema20 + atr * 0.12, "EMA20 pullback")
+
+    for zone in smc.get("order_blocks", []):
+        if zone.get("direction") == ("BULLISH" if direction == "BUY" else "BEARISH") and not zone.get("mitigated"):
+            add_zone(zone.get("low"), zone.get("high"), "Unmitigated order block", True, atr * 0.035)
+
+    for zone in smc.get("fair_value_gaps", []):
+        if zone.get("direction") == ("BULLISH" if direction == "BUY" else "BEARISH") and not zone.get("mitigated"):
+            add_zone(zone.get("bottom"), zone.get("top"), "Unmitigated fair-value gap", True, atr * 0.035)
+
+    if fib.get("status") == "READY" and fib.get("direction") == ("BULLISH" if direction == "BUY" else "BEARISH"):
+        for level in fib.get("levels", []):
+            if level.get("ratio") in (0.5, 0.618):
+                price = level.get("price")
+                add_zone(price - atr * 0.07, price + atr * 0.07,
+                         "Fibonacci " + str(level.get("label", level.get("ratio"))), True)
+
+    if not candidates:
+        return None
+    chosen = min(candidates, key=lambda item: item["score"])
+    return {
+        "low": round(chosen["low"], 2),
+        "high": round(chosen["high"], 2),
+        "basis": chosen["basis"],
+        "distance_atr": chosen["distance_atr"],
+    }
+
+
 def build_research(df, timeframe_scans: dict | None = None, mode: str = "SCALP", timeframe_label: str | None = None) -> dict:
     quality = dict(getattr(df, "attrs", {}).get("quality") or {})
     x=add_indicators(df)
@@ -123,22 +182,19 @@ def build_research(df, timeframe_scans: dict | None = None, mode: str = "SCALP",
     )
     direction=1 if decision=="BUY" else -1
     current=float(last.close)
-    # Anchor pullback entries to EMA20 and structural invalidation to recent completed-candle swing extremes.
-    ema20=float(last.ema20) if pd.notna(last.ema20) else float("nan")
-    if not math.isfinite(ema20):
-        return {**base,"decision":"WAIT","reason":"EMA20 is unavailable; a structure-based pullback entry cannot be calculated."}
+    # Select an actual pullback area; never move the entry to current price just because price has run away.
     recent=x.iloc[-13:-1] if len(x) >= 14 else x.iloc[:-1]
     if recent.empty:
         return {**base,"decision":"WAIT","reason":"Insufficient completed candles to identify a structural stop."}
     swing_low=float(recent.low.min())
     swing_high=float(recent.high.max())
-    mid=ema20
-    # For an early setup, keep a nearby EMA20 pullback zone when it is
-    # sensibly positioned; otherwise anchor a provisional watch zone near price.
-    if (decision=="BUY" and mid >= current) or (decision=="SELL" and mid <= current):
-        mid = current
-    if abs(current-mid) > atr*1.5:
-        mid = current
+    entry_zone = _select_entry_zone(x, atr, decision, current, smc, fib)
+    if entry_zone is None:
+        return {**base,"decision":"WAIT","signal_tier":"WAIT",
+                "reason":"Price is not near a valid directional pullback zone. Keep the local direction visible, but wait for price to return to EMA20, an active structure zone or a Fibonacci retracement."}
+    entry_low=float(entry_zone["low"])
+    entry_high=float(entry_zone["high"])
+    mid=(entry_low+entry_high)/2.0
     supporting=[]
     wanted="BULLISH" if decision=="BUY" else "BEARISH"
     supporting.extend(p["name"] for p in patterns if p["direction"]==wanted)
@@ -149,8 +205,8 @@ def build_research(df, timeframe_scans: dict | None = None, mode: str = "SCALP",
     supporting.append("Independent completed-candle setup")
     if not supporting:
         supporting.append("EMA trend context")
-    entry_low=round(mid-atr*.12,2); entry_high=round(mid+atr*.12,2)
-    stop_raw=(swing_low-atr*.15) if decision=="BUY" else (swing_high+atr*.15)
+    entry_low=round(entry_low,2); entry_high=round(entry_high,2)
+    stop_raw=(min(swing_low, entry_low)-atr*.15) if decision=="BUY" else (max(swing_high, entry_high)+atr*.15)
     stop_loss=round(stop_raw,2)
     risk=abs(mid-stop_loss)
     if risk <= 0 or risk > atr*3.0:
@@ -166,5 +222,6 @@ def build_research(df, timeframe_scans: dict | None = None, mode: str = "SCALP",
         "stop_loss":stop_loss,"tp1":targets[0], "tp2":targets[1],"tp3":targets[2],
         "market_regime":smc["trend"],"timeframe_read":confluence_note,"confirmations":supporting,
         "timeframe_confluence":{"aligned":aligned,"opposed":opposed},
-        "reason":"EMA20 pullback area with a recent-swing structural stop. Levels use SiftingIO candles; they are indicative, not broker Bid/Ask quotes or executable orders.",
+        "entry_basis":entry_zone["basis"],"entry_distance_atr":entry_zone["distance_atr"],
+        "reason":f"{entry_zone['basis']} entry area with a recent-swing structural stop. Levels use SiftingIO candles; they are indicative, not broker Bid/Ask quotes or executable orders.",
         "missing_confirmations":[],"risk_note":"Evidence confidence is not probability of profit. Not independently backtested. No orders are placed."}
