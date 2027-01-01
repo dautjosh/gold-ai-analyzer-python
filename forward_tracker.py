@@ -19,11 +19,17 @@ def _connect():
         conn.execute("""CREATE TABLE IF NOT EXISTS signals (
             signal_id TEXT PRIMARY KEY, symbol TEXT, timeframe TEXT, candle_time TEXT,
             side TEXT, strategy TEXT, entry_low REAL, entry_high REAL, stop REAL, target REAL,
-            status TEXT, outcome TEXT, exit_price REAL, recorded_at TEXT, resolved_at TEXT
+            status TEXT, outcome TEXT, exit_price REAL, recorded_at TEXT, resolved_at TEXT,
+            target2 REAL, target3 REAL, tp1_touched_at TEXT, tp2_touched_at TEXT, tp3_touched_at TEXT
         )""")
         columns = {row[1] for row in conn.execute("PRAGMA table_info(signals)")}
-        if "entry_touched_at" not in columns:
-            conn.execute("ALTER TABLE signals ADD COLUMN entry_touched_at TEXT")
+        migrations = {
+            "entry_touched_at": "TEXT", "target2": "REAL", "target3": "REAL",
+            "tp1_touched_at": "TEXT", "tp2_touched_at": "TEXT", "tp3_touched_at": "TEXT",
+        }
+        for name, sql_type in migrations.items():
+            if name not in columns:
+                conn.execute(f"ALTER TABLE signals ADD COLUMN {name} {sql_type}")
         # Previous journal rows used assumed entry fills and stop-first OHLC resolution.
         # Keep them visible for audit, but exclude them from observed-market statistics.
         conn.execute(
@@ -60,15 +66,21 @@ def record_signal(symbol: str, timeframe: str, candle_time: str, result: dict) -
 
     side = result["decision"]
     strategy = str(result.get("strategy", "UNSPECIFIED"))
+    try:
+        target2 = float(result["tp2"]) if result.get("tp2") is not None else None
+        target3 = float(result["tp3"]) if result.get("tp3") is not None else None
+    except (TypeError, ValueError):
+        return False
     signal_id = "|".join((symbol, timeframe, str(candle_time), side, strategy))
     with _connect() as conn:
         conn.execute(
             """INSERT OR IGNORE INTO signals
             (signal_id,symbol,timeframe,candle_time,side,strategy,entry_low,entry_high,
-             stop,target,status,outcome,exit_price,recorded_at,resolved_at)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+             stop,target,status,outcome,exit_price,recorded_at,resolved_at,target2,target3)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (signal_id, symbol, timeframe, str(candle_time), side, strategy, low, high,
-             stop, target, "OPEN", None, None, datetime.now(timezone.utc).isoformat(), None),
+             stop, target, "OPEN", None, None, datetime.now(timezone.utc).isoformat(), None,
+             target2, target3),
         )
     return True
 
@@ -81,35 +93,41 @@ def _bar_time(value):
 
 
 def update_outcomes(symbol: str, timeframe: str, candles) -> int:
-    """Observe completed candles after a signal; require entry-zone contact before outcome tracking."""
+    """Observe completed bars after entry-zone contact; track each target separately."""
     if candles is None or candles.empty:
         return 0
 
     resolved = 0
     with _connect() as conn:
         rows = conn.execute(
-            """SELECT signal_id,candle_time,side,strategy,entry_low,entry_high,stop,target,status
-               FROM signals WHERE symbol=? AND timeframe=? AND status IN ('OPEN','ENTRY_TOUCHED')""",
+            """SELECT signal_id,candle_time,side,entry_low,entry_high,stop,target,status,
+                      target2,target3,tp1_touched_at,tp2_touched_at,tp3_touched_at
+               FROM signals
+               WHERE symbol=? AND timeframe=?
+                 AND status IN ('OPEN','ENTRY_TOUCHED','TARGET1_TOUCHED','TARGET2_TOUCHED')""",
             (symbol, timeframe),
         ).fetchall()
 
         for row in rows:
-            signal_id, signal_time, side, strategy, entry_low, entry_high, stop, target, status = row
+            (signal_id, signal_time, side, entry_low, entry_high, stop, target, status,
+             target2, target3, tp1_at, tp2_at, tp3_at) = row
             signal_stamp = _bar_time(signal_time)
+            levels = [float(target), float(target2) if target2 is not None else None,
+                      float(target3) if target3 is not None else None]
+            touched_before = [tp1_at is not None, tp2_at is not None, tp3_at is not None]
             for _, bar in candles.iterrows():
                 bar_stamp = _bar_time(bar["datetime"])
                 if bar_stamp <= signal_stamp:
                     continue
-
                 bar_low, bar_high = float(bar["low"]), float(bar["high"])
+
                 if status == "OPEN":
                     entry_hit = bar_low <= float(entry_high) and bar_high >= float(entry_low)
                     if not entry_hit:
                         continue
                     stop_hit = bar_low <= float(stop) if side == "BUY" else bar_high >= float(stop)
-                    target_hit = bar_high >= float(target) if side == "BUY" else bar_low <= float(target)
-                    if stop_hit or target_hit:
-                        # OHLC cannot establish the intrabar sequence after entry contact.
+                    first_target_hit = (bar_high >= levels[0] if side == "BUY" else bar_low <= levels[0])
+                    if stop_hit or first_target_hit:
                         conn.execute(
                             """UPDATE signals SET status='AMBIGUOUS',outcome='AMBIGUOUS',
                                resolved_at=? WHERE signal_id=?""",
@@ -125,23 +143,60 @@ def update_outcomes(symbol: str, timeframe: str, candles) -> int:
                     continue
 
                 stop_hit = bar_low <= float(stop) if side == "BUY" else bar_high >= float(stop)
-                target_hit = bar_high >= float(target) if side == "BUY" else bar_low <= float(target)
-                if stop_hit and target_hit:
-                    outcome, exit_price = "AMBIGUOUS", None
-                elif stop_hit:
-                    outcome, exit_price = "STOP_TOUCHED", float(stop)
-                elif target_hit:
-                    outcome, exit_price = "TARGET_TOUCHED", float(target)
-                else:
-                    continue
-
-                conn.execute(
-                    """UPDATE signals SET status=?,outcome=?,exit_price=?,resolved_at=?
-                       WHERE signal_id=?""",
-                    (outcome, outcome, exit_price, datetime.now(timezone.utc).isoformat(), signal_id),
-                )
-                resolved += 1
-                break
+                newly_hit = []
+                for index, level in enumerate(levels):
+                    if level is None or touched_before[index]:
+                        continue
+                    level_hit = bar_high >= level if side == "BUY" else bar_low <= level
+                    if level_hit:
+                        newly_hit.append(index)
+                if stop_hit and newly_hit:
+                    conn.execute(
+                        """UPDATE signals SET status='AMBIGUOUS',outcome='AMBIGUOUS',
+                           resolved_at=? WHERE signal_id=?""",
+                        (datetime.now(timezone.utc).isoformat(), signal_id),
+                    )
+                    resolved += 1
+                    break
+                if stop_hit:
+                    prior = max((i + 1 for i, flag in enumerate(touched_before) if flag), default=0)
+                    terminal = "STOP_AFTER_TP" + str(prior) if prior else "STOP_TOUCHED"
+                    conn.execute(
+                        "UPDATE signals SET status=?,outcome=?,exit_price=?,resolved_at=? WHERE signal_id=?",
+                        (terminal, terminal, float(stop), datetime.now(timezone.utc).isoformat(), signal_id),
+                    )
+                    resolved += 1
+                    break
+                if newly_hit:
+                    now = datetime.now(timezone.utc).isoformat()
+                    updates = []
+                    for index in newly_hit:
+                        touched_before[index] = True
+                        updates.extend([now])
+                    assignments = []
+                    params = []
+                    for index in newly_hit:
+                        assignments.append(f"tp{index+1}_touched_at=?")
+                        params.append(now)
+                    highest = max(newly_hit) + 1
+                    # Legacy signals without TP2/TP3 remain terminal at TP1.
+                    has_later_target = any(level is not None for level in levels[1:])
+                    terminal = highest == 3 or (highest == 1 and not has_later_target)
+                    new_status = "TARGET_TOUCHED" if terminal and highest == 1 else f"TARGET{highest}_TOUCHED"
+                    assignments.extend(["status=?", "outcome=?"])
+                    params.extend([new_status, new_status])
+                    if terminal:
+                        assignments.append("resolved_at=?")
+                        params.append(now)
+                        resolved += 1
+                    params.append(signal_id)
+                    conn.execute(
+                        "UPDATE signals SET " + ",".join(assignments) + " WHERE signal_id=?",
+                        tuple(params),
+                    )
+                    status = new_status
+                    if terminal:
+                        break
     return resolved
 
 
