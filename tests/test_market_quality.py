@@ -73,7 +73,7 @@ def test_old_historical_gap_is_warning_but_does_not_block_fresh_candles():
         frame, "15min", now="2026-12-28T15:00:00Z", symbol="XAU/USD"
     )
 
-    assert result["gap_count"] == 1
+    assert result["gap_count"] == 2  # two historical gap episodes are reported
     assert result["recent_gap_count"] == 0
     assert result["trade_eligible"] is True
 
