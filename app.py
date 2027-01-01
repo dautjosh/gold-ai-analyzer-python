@@ -666,6 +666,7 @@ def render_market(data, research_data=None):
                 html.P(f"{stats['signals']} signals • {stats['targets']} target touches • {stats['stops']} stop touches • {stats['ambiguous']} ambiguous • {rate}", className="muted")
             ], className="session-row"))
     perf_summary.append(html.P(perf.get("note", ""), className="muted"))
+    perf_summary.append(html.P("Forward tracking currently measures the first target touch for live feed observations. Historical backtests separately report TP1, TP2 and TP3 milestones using the three-part exit model.", className="muted"))
     details.append(html.Div(perf_summary, className="ai-note"))
     independent_cards = []
     top_down = a.get("top_down") or {}
