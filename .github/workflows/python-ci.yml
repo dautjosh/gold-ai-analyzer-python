@@ -4,7 +4,7 @@ on:
   push:
     branches: [main, ui/institutional-python-dashboard]
   pull_request:
-    branches: [main]
+    branches: [main, ui/institutional-python-dashboard]
 
 jobs:
   test:
