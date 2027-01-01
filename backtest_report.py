@@ -35,6 +35,7 @@ def render_backtest_html(report: dict) -> str:
         metric_card("Expectancy", _fmt(metrics.get("expectancy_r"), " R"), "Average R per closed trade"),
         metric_card("Max drawdown", _fmt(metrics.get("max_drawdown_r"), " R"), "Peak-to-trough in cumulative R"),
         metric_card("Net result", _fmt(metrics.get("net_pnl_price_units")), "Price units; not account currency"),
+        metric_card("TP1 / TP2 / TP3", f"{metrics.get('tp1_hits',0)} / {metrics.get('tp2_hits',0)} / {metrics.get('tp3_hits',0)}", "Partial exits reached"),
     ])
     strategy_rows = []
     for name, stats in sorted(strategies.items(), key=lambda item: (item[1].get("expectancy_r") is None, -(item[1].get("expectancy_r") or 0))):
@@ -59,10 +60,10 @@ def render_backtest_html(report: dict) -> str:
             f"<td>{_fmt(trade.get('entry'))}</td>",
             f"<td>{_fmt(trade.get('stop'))}</td>",
             f"<td>{_fmt(trade.get('target'))}</td>",
-            f"<td>{escape(str(trade.get('outcome','—')))}</td>",
+            f"<td>{'Y' if trade.get('tp1_hit') else '—'} / {'Y' if trade.get('tp2_hit') else '—'} / {'Y' if trade.get('tp3_hit') else '—'}</td><td>{escape(str(trade.get('outcome','—')))}</td>",
             f"<td>{_fmt(trade.get('r_multiple'), ' R')}</td>",
         ]) + "</tr>")
-    trade_body = "".join(trade_rows) or '<tr><td colspan="8">No qualifying historical signals were found in this sample.</td></tr>'
+    trade_body = "".join(trade_rows) or '<tr><td colspan="9">No qualifying historical signals were found in this sample.</td></tr>'
     limitations = escape(str(report.get("limitations", "")))
     method = escape(str(report.get("method", "")))
     note = escape(str(report.get("note", "")))
@@ -88,7 +89,7 @@ footer{{color:var(--muted);font-size:12px;margin-top:20px}}@media(max-width:650p
 <section class="metrics">{cards}</section>
 <section class="panel"><h2>Strategy comparison</h2><p class="muted">Ranked by historical expectancy (R). Strategies with no closed trades are not ranked. R is normalized to the initial stop distance.</p>
 <div class="table-wrap"><table><thead><tr><th>Strategy</th><th>Closed</th><th>Wins / losses</th><th>Win rate</th><th>Expectancy</th><th>Profit factor</th><th>Sample</th></tr></thead><tbody>{strategy_body}</tbody></table></div></section>
-<section class="panel"><h2>Historical signal log</h2><div class="table-wrap"><table><thead><tr><th>Signal time (UTC)</th><th>Side</th><th>Strategy</th><th>Entry</th><th>Stop</th><th>TP1</th><th>Outcome</th><th>Result</th></tr></thead><tbody>{trade_body}</tbody></table></div></section>
+<section class="panel"><h2>Historical signal log</h2><div class="table-wrap"><table><thead><tr><th>Signal time (UTC)</th><th>Side</th><th>Strategy</th><th>Entry</th><th>Stop</th><th>TP1</th><th>TP1 / TP2 / TP3 hit</th><th>Outcome</th><th>Result</th></tr></thead><tbody>{trade_body}</tbody></table></div></section>
 <section class="panel"><h2>Method & limitations</h2><p>{method}</p><p class="muted">{limitations}</p><p class="muted">{note}</p></section>
 <footer>Research simulation only. Historical outcomes are not broker fills, account returns, or a promise of future performance. No orders are placed.</footer>
 <p><a href="/">← Return to dashboard</a></p></main></body></html>"""

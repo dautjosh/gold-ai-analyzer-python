@@ -356,6 +356,31 @@ def _run_enrichment(data):
             record_signal(symbol, label, candle_time, analyses.get(label, {}))
         except Exception:
             pass
+    # Track the independent M1 scalp candidate as its own strategy observation.
+    # Targets are deterministic R-multiples of the candidate's structural risk,
+    # not predictions or claims of likely price movement.
+    scalp = result.get("scalping_research") or {}
+    if mode == "SCALP" and scalp.get("status") == "CANDIDATE" and scalp.get("side") in ("BUY", "SELL"):
+        try:
+            entry_mid = (float(scalp["entry_low"]) + float(scalp["entry_high"])) / 2
+            stop = float(scalp["stop_loss"])
+            risk = abs(entry_mid - stop)
+            direction = 1 if scalp["side"] == "BUY" else -1
+            if risk > 0 and "M1" in frames:
+                m1_time = pd.Timestamp(frames["M1"]["datetime"].iloc[-1]).isoformat()
+                scalp_signal = {
+                    "decision": scalp["side"],
+                    "strategy": "SMART_SCALP_M1",
+                    "entry_low": float(scalp["entry_low"]),
+                    "entry_high": float(scalp["entry_high"]),
+                    "stop_loss": stop,
+                    "tp1": round(entry_mid + direction * risk * 1.5, 3),
+                    "tp2": round(entry_mid + direction * risk * 2.0, 3),
+                    "tp3": round(entry_mid + direction * risk * 3.0, 3),
+                }
+                record_signal(symbol, "M1", m1_time, scalp_signal)
+        except (KeyError, TypeError, ValueError):
+            pass
     result["forward_performance"] = performance_summary(symbol)
     try:
         result = add_ai_commentary(result, symbol, data.get("timeframe", "15min"), mode)
@@ -620,11 +645,12 @@ def render_market(data, research_data=None):
         html.Div([
             metric("RECORDED SIGNALS", str(perf.get("total_signals", 0))),
             metric("ENTRY ZONE TOUCHED", str(perf.get("entry_touched_open", 0) + perf.get("target_touched", 0) + perf.get("stop_touched", 0) + perf.get("ambiguous", 0))),
-            metric("TARGET / STOP TOUCHED", f"{perf.get('target_touched', 0)} / {perf.get('stop_touched', 0)}"),
-            metric("OBSERVED TARGET RATE", f"{perf['observed_target_rate_pct']}%" if perf.get("observed_target_rate_pct") is not None else "—",
+            metric("TP1 / TP2 / TP3 TOUCHED", f"{perf.get('target_touched', 0)} / {perf.get('target2_touched', 0)} / {perf.get('target3_touched', 0)}", "Feed-candle observations"),
+            metric("STOP BEFORE TP1", str(perf.get("stop_touched", 0))),
+            metric("OBSERVED TP1 RATE", f"{perf['observed_target_rate_pct']}%" if perf.get("observed_target_rate_pct") is not None else "—",
                    "Resolved level touches only")
         ], className="metrics-grid"),
-        html.P(f"Unfilled signals: {perf.get('unfilled_signals', 0)} • Entry touched, still open: {perf.get('entry_touched_open', 0)} • Ambiguous OHLC sequence: {perf.get('ambiguous', 0)} • Legacy simulated records excluded: {perf.get('legacy_unverified', 0)}", className="muted")
+        html.P(f"Unfilled signals: {perf.get('unfilled_signals', 0)} • Entry touched, still open: {perf.get('entry_touched_open', 0)} • Stops after partial TP: {perf.get('stop_after_partial', 0)} • Ambiguous OHLC sequence: {perf.get('ambiguous', 0)} • Legacy simulated records excluded: {perf.get('legacy_unverified', 0)}", className="muted")
     ]
     if perf.get("by_strategy"):
         perf_summary.append(html.H4("BY STRATEGY"))
@@ -643,6 +669,7 @@ def render_market(data, research_data=None):
                 html.P(f"{stats['signals']} signals • {stats['targets']} target touches • {stats['stops']} stop touches • {stats['ambiguous']} ambiguous • {rate}", className="muted")
             ], className="session-row"))
     perf_summary.append(html.P(perf.get("note", ""), className="muted"))
+    perf_summary.append(html.P("Forward tracking records TP1, TP2 and TP3 touches separately from completed feed candles. Historical backtests use a simplified three-part exit model.", className="muted"))
     details.append(html.Div(perf_summary, className="ai-note"))
     independent_cards = []
     top_down = a.get("top_down") or {}
