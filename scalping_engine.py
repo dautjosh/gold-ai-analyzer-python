@@ -27,7 +27,18 @@ def evaluate_scalp(frames: dict, analyses: dict) -> dict:
 
     last, prev = m1.iloc[-1], m1.iloc[-2]
     price = float(last.close)
-    atr = float(m1["atr"].iloc[-1]) if "atr" in m1 and pd.notna(m1["atr"].iloc[-1]) else float((m1.high-m1.low).tail(14).mean())
+    if "atr" in m1 and pd.notna(m1["atr"].iloc[-1]):
+        atr = float(m1["atr"].iloc[-1])
+    else:
+        # True-range fallback includes gaps from the previous close; plain
+        # high-low understates volatility after fast XAU moves.
+        previous_close = m1["close"].shift(1)
+        true_range = pd.concat([
+            m1["high"] - m1["low"],
+            (m1["high"] - previous_close).abs(),
+            (m1["low"] - previous_close).abs(),
+        ], axis=1).max(axis=1)
+        atr = float(true_range.tail(14).mean())
     if not atr or atr <= 0:
         return {"status": "UNAVAILABLE", "side": "WAIT", "reason": "M1 volatility cannot be measured.", "evidence": [], "warnings": []}
 
