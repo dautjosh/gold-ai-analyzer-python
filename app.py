@@ -375,6 +375,8 @@ def _run_enrichment(data):
                     "entry_high": float(scalp["entry_high"]),
                     "stop_loss": stop,
                     "tp1": round(entry_mid + direction * risk * 1.5, 3),
+                    "tp2": round(entry_mid + direction * risk * 2.0, 3),
+                    "tp3": round(entry_mid + direction * risk * 3.0, 3),
                 }
                 record_signal(symbol, "M1", m1_time, scalp_signal)
         except (KeyError, TypeError, ValueError):
@@ -643,11 +645,12 @@ def render_market(data, research_data=None):
         html.Div([
             metric("RECORDED SIGNALS", str(perf.get("total_signals", 0))),
             metric("ENTRY ZONE TOUCHED", str(perf.get("entry_touched_open", 0) + perf.get("target_touched", 0) + perf.get("stop_touched", 0) + perf.get("ambiguous", 0))),
-            metric("TARGET / STOP TOUCHED", f"{perf.get('target_touched', 0)} / {perf.get('stop_touched', 0)}"),
-            metric("OBSERVED TARGET RATE", f"{perf['observed_target_rate_pct']}%" if perf.get("observed_target_rate_pct") is not None else "—",
+            metric("TP1 / TP2 / TP3 TOUCHED", f"{perf.get('target_touched', 0)} / {perf.get('target2_touched', 0)} / {perf.get('target3_touched', 0)}", "Feed-candle observations"),
+            metric("STOP BEFORE TP1", str(perf.get("stop_touched", 0))),
+            metric("OBSERVED TP1 RATE", f"{perf['observed_target_rate_pct']}%" if perf.get("observed_target_rate_pct") is not None else "—",
                    "Resolved level touches only")
         ], className="metrics-grid"),
-        html.P(f"Unfilled signals: {perf.get('unfilled_signals', 0)} • Entry touched, still open: {perf.get('entry_touched_open', 0)} • Ambiguous OHLC sequence: {perf.get('ambiguous', 0)} • Legacy simulated records excluded: {perf.get('legacy_unverified', 0)}", className="muted")
+        html.P(f"Unfilled signals: {perf.get('unfilled_signals', 0)} • Entry touched, still open: {perf.get('entry_touched_open', 0)} • Stops after partial TP: {perf.get('stop_after_partial', 0)} • Ambiguous OHLC sequence: {perf.get('ambiguous', 0)} • Legacy simulated records excluded: {perf.get('legacy_unverified', 0)}", className="muted")
     ]
     if perf.get("by_strategy"):
         perf_summary.append(html.H4("BY STRATEGY"))
@@ -666,7 +669,7 @@ def render_market(data, research_data=None):
                 html.P(f"{stats['signals']} signals • {stats['targets']} target touches • {stats['stops']} stop touches • {stats['ambiguous']} ambiguous • {rate}", className="muted")
             ], className="session-row"))
     perf_summary.append(html.P(perf.get("note", ""), className="muted"))
-    perf_summary.append(html.P("Forward tracking currently measures the first target touch for live feed observations. Historical backtests separately report TP1, TP2 and TP3 milestones using the three-part exit model.", className="muted"))
+    perf_summary.append(html.P("Forward tracking records TP1, TP2 and TP3 touches separately from completed feed candles. Historical backtests use a simplified three-part exit model.", className="muted"))
     details.append(html.Div(perf_summary, className="ai-note"))
     independent_cards = []
     top_down = a.get("top_down") or {}
