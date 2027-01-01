@@ -2,7 +2,7 @@ name: Python application checks
 
 on:
   push:
-    branches: [main, ui/institutional-python-dashboard]
+    branches: [main, ui/institutional-python-dashboard, 'feature/**']
   pull_request:
     branches: [main, ui/institutional-python-dashboard]
 
