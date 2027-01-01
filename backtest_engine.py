@@ -34,6 +34,8 @@ def run_backtest(frame: pd.DataFrame, timeframe_label: str = "M15", mode: str = 
         if (direction==1 and (fill>float(result["entry_high"]) or fill<float(result["entry_low"]))) or (direction==-1 and (fill<float(result["entry_low"]) or fill>float(result["entry_high"]))):
             continue
         risk=abs(fill-stop)
+        if not math.isfinite(risk) or risk <= 0:
+            continue
         targets=[float(result.get("tp1", target)),
                  float(result["tp2"]) if result.get("tp2") is not None else fill+direction*risk*2.0,
                  float(result["tp3"]) if result.get("tp3") is not None else fill+direction*risk*3.0]
