@@ -158,3 +158,28 @@ def test_historical_report_renderer_marks_simulation_and_sample_size():
     assert "Sample assessment: EARLY" in page
     assert "Strategy comparison" in page
     assert "No orders are placed" in page
+
+
+
+def test_backtest_reports_each_staged_take_profit_touch(monkeypatch):
+    import backtest_engine
+    df = candles(260)
+    # Keep later highs below TP2/TP3 while the first target is reached.
+    df.loc[221:, "high"] = 100.25
+    df.loc[221:, "low"] = 99.90
+    df.loc[221:, "open"] = 100.10
+    df.loc[221:, "close"] = 100.15
+
+    def fake_research(prefix, *args, **kwargs):
+        return {"decision":"BUY","strategy":"STAGED_TEST",
+                "entry_low":100.05,"entry_high":100.15,
+                "stop_loss":99.50,"tp1":100.20,"tp2":100.30,"tp3":100.40}
+
+    monkeypatch.setattr(backtest_engine, "build_research", fake_research)
+    result = backtest_engine.run_backtest(df, max_signals=1, warmup=220)
+    assert result["metrics"]["tp1_hits"] == 1
+    assert result["metrics"]["tp2_hits"] == 0
+    assert result["metrics"]["tp3_hits"] == 0
+    assert result["trades"][0]["tp1_hit"] is True
+    assert result["trades"][0]["tp2_hit"] is False
+    assert result["trades"][0]["tp3_hit"] is False
