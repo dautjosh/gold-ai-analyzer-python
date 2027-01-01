@@ -183,3 +183,23 @@ def test_backtest_reports_each_staged_take_profit_touch(monkeypatch):
     assert result["trades"][0]["tp1_hit"] is True
     assert result["trades"][0]["tp2_hit"] is False
     assert result["trades"][0]["tp3_hit"] is False
+
+
+
+def test_forward_tracker_records_tp1_tp2_tp3_separately(tmp_path, monkeypatch):
+    import forward_tracker
+    monkeypatch.setattr(forward_tracker, "DB_PATH", str(tmp_path / "three_targets.sqlite3"))
+    df = candles(5)
+    df.loc[1, ["low", "high"]] = [100.0, 100.2]  # entry-zone touch only
+    df.loc[2, ["low", "high"]] = [100.2, 101.2]  # TP1
+    df.loc[3, ["low", "high"]] = [101.2, 102.2]  # TP2
+    df.loc[4, ["low", "high"]] = [102.2, 103.2]  # TP3
+    signal = {"decision":"BUY", "strategy":"SMART_SCALP_M1",
+              "entry_low":99.9, "entry_high":100.1, "stop_loss":98.0,
+              "tp1":101.0, "tp2":102.0, "tp3":103.0}
+    forward_tracker.record_signal("XAU/USD", "M1", pd.Timestamp(df.datetime.iloc[0]).isoformat(), signal)
+    assert forward_tracker.update_outcomes("XAU/USD", "M1", df) == 1
+    summary = forward_tracker.performance_summary("XAU/USD")
+    assert summary["target_touched"] == 1
+    assert summary["target2_touched"] == 1
+    assert summary["target3_touched"] == 1
