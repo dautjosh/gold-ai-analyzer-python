@@ -356,6 +356,29 @@ def _run_enrichment(data):
             record_signal(symbol, label, candle_time, analyses.get(label, {}))
         except Exception:
             pass
+    # Track the independent M1 scalp candidate as its own strategy observation.
+    # Targets are deterministic R-multiples of the candidate's structural risk,
+    # not predictions or claims of likely price movement.
+    scalp = result.get("scalping_research") or {}
+    if mode == "SCALP" and scalp.get("status") == "CANDIDATE" and scalp.get("side") in ("BUY", "SELL"):
+        try:
+            entry_mid = (float(scalp["entry_low"]) + float(scalp["entry_high"])) / 2
+            stop = float(scalp["stop_loss"])
+            risk = abs(entry_mid - stop)
+            direction = 1 if scalp["side"] == "BUY" else -1
+            if risk > 0 and "M1" in frames:
+                m1_time = pd.Timestamp(frames["M1"]["datetime"].iloc[-1]).isoformat()
+                scalp_signal = {
+                    "decision": scalp["side"],
+                    "strategy": "SMART_SCALP_M1",
+                    "entry_low": float(scalp["entry_low"]),
+                    "entry_high": float(scalp["entry_high"]),
+                    "stop_loss": stop,
+                    "tp1": round(entry_mid + direction * risk * 1.5, 3),
+                }
+                record_signal(symbol, "M1", m1_time, scalp_signal)
+        except (KeyError, TypeError, ValueError):
+            pass
     result["forward_performance"] = performance_summary(symbol)
     try:
         result = add_ai_commentary(result, symbol, data.get("timeframe", "15min"), mode)
