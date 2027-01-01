@@ -33,26 +33,44 @@ def run_backtest(frame: pd.DataFrame, timeframe_label: str = "M15", mode: str = 
         fill=float(entry_bar.open)
         if (direction==1 and (fill>float(result["entry_high"]) or fill<float(result["entry_low"]))) or (direction==-1 and (fill<float(result["entry_low"]) or fill>float(result["entry_high"]))):
             continue
+        targets=[float(result.get("tp1", target)), float(result.get("tp2", target)), float(result.get("tp3", target))]
+        targets=sorted(targets, reverse=(direction < 0))
+        hit=[False,False,False]
         outcome="OPEN"; exit_price=float(x.close.iloc[-1]); exit_time=str(x.datetime.iloc[-1])
+        realized_r=0.0
         for j in range(i+1,len(x)):
             bar=x.iloc[j]
             stop_hit = bar.low <= stop if direction==1 else bar.high >= stop
-            target_hit = bar.high >= target if direction==1 else bar.low <= target
-            # Conservative ambiguity rule: if both touched in one candle, assume stop first.
+            touched=[
+                (bar.high >= level if direction==1 else bar.low <= level) and not hit[k]
+                for k,level in enumerate(targets)
+            ]
+            # A candle cannot reveal whether stop or target happened first.
+            if stop_hit and any(touched):
+                outcome="AMBIGUOUS"; exit_price=None; exit_time=str(bar.datetime); break
             if stop_hit:
-                outcome="LOSS"; exit_price=stop; exit_time=str(bar.datetime); break
-            if target_hit:
-                outcome="WIN"; exit_price=target; exit_time=str(bar.datetime); break
-        gross=direction*(exit_price-fill)
-        cost=abs(fill)*float(cost_bps)/10000
-        pnl=gross-cost
+                remaining=3-sum(hit)
+                realized_r += remaining/3 * -1.0
+                outcome="STOP_AFTER_PARTIAL" if any(hit) else "LOSS"
+                exit_price=stop; exit_time=str(bar.datetime); break
+            for k,was_touched in enumerate(touched):
+                if was_touched:
+                    hit[k]=True
+                    realized_r += 1/3 * (abs(targets[k]-fill)/abs(fill-stop))
+            if all(hit):
+                outcome="TP3_REACHED"; exit_price=targets[2]; exit_time=str(bar.datetime); break
         risk=abs(fill-stop)
+        cost=abs(fill)*float(cost_bps)/10000
+        pnl=realized_r*risk-cost
+        if outcome=="OPEN":
+            pnl=0.0
         trades.append({"signal_time":str(x.datetime.iloc[i]),"entry_time":str(entry_bar.datetime),
                        "exit_time":exit_time,"side":side,"strategy":result.get("strategy"),
-                       "entry":fill,"stop":stop,"target":target,"exit":exit_price,
-                       "outcome":outcome,"pnl":round(pnl,8),
-                       "r_multiple":round(pnl/risk,4) if risk else None})
-    closed=[t for t in trades if t["outcome"] in ("WIN","LOSS")]
+                       "entry":fill,"stop":stop,"target":targets[0],"targets":targets,
+                       "tp1_hit":hit[0],"tp2_hit":hit[1],"tp3_hit":hit[2],
+                       "exit":exit_price,"outcome":outcome,"pnl":round(pnl,8),
+                       "r_multiple":round(pnl/risk,4) if risk and outcome!="AMBIGUOUS" else None})
+    closed=[t for t in trades if t["outcome"] in ("WIN","LOSS","STOP_AFTER_PARTIAL","TP3_REACHED")]
     wins=[t for t in closed if t["pnl"]>0]
     losses=[t for t in closed if t["pnl"]<=0]
     net=sum(t["pnl"] for t in closed)
@@ -90,6 +108,9 @@ def run_backtest(frame: pd.DataFrame, timeframe_label: str = "M15", mode: str = 
     average_loss_r=round(sum(t["r_multiple"] for t in losses if t.get("r_multiple") is not None)/len(losses),3) if losses else None
     metrics={"trades":len(trades),"closed_trades":len(closed),"open_trades":len(trades)-len(closed),
              "wins":len(wins),"losses":len(losses),
+             "tp1_hits":sum(bool(t.get("tp1_hit")) for t in trades),
+             "tp2_hits":sum(bool(t.get("tp2_hit")) for t in trades),
+             "tp3_hits":sum(bool(t.get("tp3_hit")) for t in trades),
              "win_rate_pct":round(100*len(wins)/len(closed),2) if closed else None,
              "net_pnl_price_units":round(net,6),
              "profit_factor":round(gross_win/gross_loss,3) if gross_loss else (None if not gross_win else "INF"),
@@ -101,5 +122,5 @@ def run_backtest(frame: pd.DataFrame, timeframe_label: str = "M15", mode: str = 
              "sample_quality":"EARLY" if len(closed)<10 else ("DEVELOPING" if len(closed)<30 else "LARGER SAMPLE"),
              "by_strategy":grouped_stats("strategy"),"by_side":grouped_stats("side")}
     return {"status":"READY" if closed else "NO_CLOSED_TRADES","trades":trades,"metrics":metrics,
-            "method":"Next-bar-open fills; completed-candle-only signals; stop-first when stop and target occur in the same bar.",
-            "limitations":"Heuristic strategy, no spread/slippage model unless cost_bps is supplied, no guarantee of future results. Open trades excluded from win-rate metrics."}
+            "method":"Next-bar-open fills; completed-candle-only signals; three equal partial exits at TP1/TP2/TP3. Remaining portions are stopped at the original SL. If SL and a new target are both touched in one candle, the trade is marked ambiguous.",
+            "limitations":"Heuristic strategy, no spread/slippage model unless cost_bps is supplied, no guarantee of future results. Three equal partial exits are a simplified model; open and ambiguous trades are excluded from win-rate metrics."}
