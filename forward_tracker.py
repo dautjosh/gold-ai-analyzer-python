@@ -180,8 +180,8 @@ def update_outcomes(symbol: str, timeframe: str, candles) -> int:
                         params.append(now)
                     highest = max(newly_hit) + 1
                     # Legacy signals without TP2/TP3 remain terminal at TP1.
-                    has_later_target = any(level is not None for level in levels[1:])
-                    terminal = highest == 3 or (highest == 1 and not has_later_target)
+                    last_defined_target = max(i + 1 for i, level in enumerate(levels) if level is not None)
+                    terminal = highest >= last_defined_target
                     new_status = "TARGET_TOUCHED" if terminal and highest == 1 else f"TARGET{highest}_TOUCHED"
                     assignments.extend(["status=?", "outcome=?"])
                     params.extend([new_status, new_status])
