@@ -166,6 +166,7 @@ def performance_summary(symbol: str | None = None) -> dict:
     return {
         "total_signals": total,
         "unfilled_signals": unfilled,
+        "open_signals": unfilled,  # backwards-compatible alias for older dashboard/tests
         "entry_touched_open": entry_open,
         "target_touched": targets,
         "stop_touched": stops,
