@@ -202,7 +202,8 @@ def update_outcomes(symbol: str, timeframe: str, candles) -> int:
 
 def performance_summary(symbol: str | None = None) -> dict:
     with _connect() as conn:
-        query = """SELECT symbol,timeframe,side,strategy,status,outcome
+        query = """SELECT symbol,timeframe,side,strategy,status,outcome,
+                          tp1_touched_at,tp2_touched_at,tp3_touched_at
                    FROM signals"""
         params = ()
         if symbol:
@@ -212,19 +213,25 @@ def performance_summary(symbol: str | None = None) -> dict:
 
     total = len(rows)
     unfilled = sum(row[4] == "OPEN" for row in rows)
-    entry_open = sum(row[4] == "ENTRY_TOUCHED" for row in rows)
-    targets = sum(row[4] == "TARGET_TOUCHED" for row in rows)
+    entry_open = sum(row[4] in ("ENTRY_TOUCHED", "TARGET1_TOUCHED", "TARGET2_TOUCHED") for row in rows)
+    targets = sum(row[6] is not None or row[4] == "TARGET_TOUCHED" for row in rows)
+    target2 = sum(row[7] is not None for row in rows)
+    target3 = sum(row[8] is not None for row in rows)
     stops = sum(row[4] == "STOP_TOUCHED" for row in rows)
+    stop_after_partial = sum(row[4] in ("STOP_AFTER_TP1", "STOP_AFTER_TP2") for row in rows)
     ambiguous = sum(row[4] == "AMBIGUOUS" for row in rows)
     legacy_unverified = sum(row[4] == "LEGACY_UNVERIFIED" for row in rows)
     resolved = targets + stops
     return {
         "total_signals": total,
         "unfilled_signals": unfilled,
-        "open_signals": unfilled,  # backwards-compatible alias for older dashboard/tests
+        "open_signals": unfilled,
         "entry_touched_open": entry_open,
         "target_touched": targets,
+        "target2_touched": target2,
+        "target3_touched": target3,
         "stop_touched": stops,
+        "stop_after_partial": stop_after_partial,
         "ambiguous": ambiguous,
         "legacy_unverified": legacy_unverified,
         "resolved_signals": resolved,
@@ -232,10 +239,10 @@ def performance_summary(symbol: str | None = None) -> dict:
         "by_timeframe": _group(rows, 1),
         "by_strategy": _group(rows, 3),
         "note": (
-            "Observed touches in subsequent completed market candles from the configured data feed. "
-            "Signals are not broker orders or verified fills; OHLC data cannot prove intrabar execution "
-            "or account P&L. Signals are counted as eligible only after price touches their entry zone. "
-            "If stop and target are both touched in one candle, the result is marked ambiguous."
+            "Observed TP1/TP2/TP3 and stop touches in subsequent completed market candles from the configured feed. "
+            "Signals are not broker orders or verified fills; OHLC data cannot prove intrabar execution or account P&L. "
+            "Signals are counted only after price touches their entry zone. If stop and a new target are both touched "
+            "in one candle, the result is marked ambiguous. A stop after a partial target is recorded separately."
         ),
     }
 
@@ -246,18 +253,25 @@ def _group(rows, index):
         key = row[index]
         bucket = buckets.setdefault(
             key, {"signals": 0, "unfilled": 0, "entry_open": 0, "targets": 0,
-                  "stops": 0, "ambiguous": 0, "legacy_unverified": 0},
+                  "target2": 0, "target3": 0, "stops": 0, "stop_after_partial": 0,
+                  "ambiguous": 0, "legacy_unverified": 0},
         )
         bucket["signals"] += 1
         status = row[4]
         if status == "OPEN":
             bucket["unfilled"] += 1
-        elif status == "ENTRY_TOUCHED":
+        elif status in ("ENTRY_TOUCHED", "TARGET1_TOUCHED", "TARGET2_TOUCHED"):
             bucket["entry_open"] += 1
-        elif status == "TARGET_TOUCHED":
+        if row[6] is not None or status == "TARGET_TOUCHED":
             bucket["targets"] += 1
-        elif status == "STOP_TOUCHED":
+        if row[7] is not None:
+            bucket["target2"] += 1
+        if row[8] is not None:
+            bucket["target3"] += 1
+        if status == "STOP_TOUCHED":
             bucket["stops"] += 1
+        elif status in ("STOP_AFTER_TP1", "STOP_AFTER_TP2"):
+            bucket["stop_after_partial"] += 1
         elif status == "AMBIGUOUS":
             bucket["ambiguous"] += 1
         elif status == "LEGACY_UNVERIFIED":
