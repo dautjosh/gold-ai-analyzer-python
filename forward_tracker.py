@@ -225,7 +225,7 @@ def performance_summary(symbol: str | None = None) -> dict:
     return {
         "total_signals": total,
         "unfilled_signals": unfilled,
-        "open_signals": unfilled,
+        "open_signals": unfilled + entry_open,
         "entry_touched_open": entry_open,
         "target_touched": targets,
         "target2_touched": target2,
