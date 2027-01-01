@@ -306,13 +306,27 @@ def _run_enrichment(data):
     result["top_down"] = top_down
     if mode == "SCALP":
         scalp = evaluate_scalp(frames, analyses)
-        # A stale or gap-ineligible input must never produce a scalp candidate.
-        bad_quality = [tf for tf in ("M15", "M5", "M1")
-                       if tf not in frames or not (getattr(frames.get(tf), "attrs", {}).get("quality") or {}).get("trade_eligible", False)]
+        # Keep the scalp research layer balanced: historical/recent gap warnings
+        # are disclosed, not treated as an automatic veto. Only malformed,
+        # stale, or scheduled-closure data is withheld from a live candidate.
+        bad_quality = []
+        quality_warnings = []
+        for tf in ("M15", "M5", "M1"):
+            if tf not in frames:
+                bad_quality.append(tf)
+                continue
+            quality = getattr(frames[tf], "attrs", {}).get("quality") or {}
+            status = str(quality.get("status", "")).upper()
+            if status in ("INVALID", "STALE", "MARKET_CLOSED"):
+                bad_quality.append(tf)
+            if quality.get("warnings"):
+                quality_warnings.extend(f"{tf}: {warning}" for warning in quality["warnings"][:2])
         if bad_quality:
             scalp = {"status": "UNAVAILABLE", "side": "WAIT",
-                     "reason": "Scalping evidence withheld because validated data is unavailable for: " + ", ".join(bad_quality),
-                     "evidence": [], "warnings": []}
+                     "reason": "Live scalp research is withheld because data is invalid, stale, closed, or missing for: " + ", ".join(bad_quality),
+                     "evidence": [], "warnings": quality_warnings}
+        else:
+            scalp.setdefault("warnings", []).extend(quality_warnings[:4])
         result["scalping_research"] = scalp
     if top_down["authorization"] != "CONFIRMED":
         result["decision"] = "WAIT"
