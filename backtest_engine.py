@@ -33,7 +33,10 @@ def run_backtest(frame: pd.DataFrame, timeframe_label: str = "M15", mode: str = 
         fill=float(entry_bar.open)
         if (direction==1 and (fill>float(result["entry_high"]) or fill<float(result["entry_low"]))) or (direction==-1 and (fill<float(result["entry_low"]) or fill>float(result["entry_high"]))):
             continue
-        targets=[float(result.get("tp1", target)), float(result.get("tp2", target)), float(result.get("tp3", target))]
+        risk=abs(fill-stop)
+        targets=[float(result.get("tp1", target)),
+                 float(result["tp2"]) if result.get("tp2") is not None else fill+direction*risk*2.0,
+                 float(result["tp3"]) if result.get("tp3") is not None else fill+direction*risk*3.0]
         targets=sorted(targets, reverse=(direction < 0))
         hit=[False,False,False]
         outcome="OPEN"; exit_price=float(x.close.iloc[-1]); exit_time=str(x.datetime.iloc[-1])
