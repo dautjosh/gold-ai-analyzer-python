@@ -40,3 +40,31 @@ def test_historical_backtest_report_is_readable_html(monkeypatch):
     assert response.status_code==200
     assert "Historical strategy report" in response.get_data(as_text=True)
     assert response.mimetype=="text/html"
+
+
+def test_metaapi_status_is_safe_when_credentials_are_missing(monkeypatch):
+    import app as app_module
+    monkeypatch.delenv("METAAPI_TOKEN", raising=False)
+    monkeypatch.delenv("METAAPI_ACCOUNT_ID", raising=False)
+    response = server.test_client().get("/metaapi/status")
+    assert response.status_code == 503
+    body = response.get_json()
+    assert body["status"] == "NOT_CONFIGURED"
+    assert body["execution_enabled"] is False
+
+
+def test_metaapi_status_returns_snapshot_without_exposing_credentials(monkeypatch):
+    import app as app_module
+    monkeypatch.setattr(app_module, "get_metaapi_snapshot", lambda: {
+        "status": "CONNECTED", "server": "JustMarkets-Demo",
+        "symbol": "XAUUSDm", "execution_enabled": False,
+        "account": {"balance": 1000.0}, "positions": [], "price": {"bid": 2000.0, "ask": 2000.2},
+    })
+    response = server.test_client().get("/metaapi/status")
+    assert response.status_code == 200
+    body = response.get_json()
+    assert body["status"] == "CONNECTED"
+    assert body["server"] == "JustMarkets-Demo"
+    assert body["symbol"] == "XAUUSDm"
+    assert body["execution_enabled"] is False
+    assert "token" not in str(body).lower()
