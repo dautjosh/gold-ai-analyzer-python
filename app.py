@@ -89,6 +89,12 @@ app.layout = html.Div([
             card([html.Div("TIMELY MARKET NEWS & USD CALENDAR", className="eyebrow"), html.Div(id="news-context")])
         ], className="two-col"),
         card([
+            html.Div("METAAPI • JUSTMARKETS DEMO", className="eyebrow"),
+            html.P("Connect and verify the configured MT5 demo account. This first integration is read-only; it cannot place or modify orders.", className="muted"),
+            html.Button("Check MetaApi connection", id="metaapi-check", n_clicks=0),
+            html.Div(id="metaapi-status", className="muted")
+        ], class_name="panel"),
+        card([
             html.Div("MT5 TRADE JOURNAL", className="eyebrow"),
             html.P("Record completed trades from your broker. These results stay separate from feed-based signal observations.", className="muted"),
             html.Div([
@@ -907,6 +913,30 @@ def metaapi_status():
 @server.get("/health")
 def health():
     return jsonify({"status":"ok","application":"Gold AI Analyzer Python Edition","data_validation":"enabled","historical_backtest":"available","forward_tracking":"available"})
+
+
+@app.callback(
+    Output("metaapi-status", "children"),
+    Input("metaapi-check", "n_clicks"),
+    prevent_initial_call=True,
+)
+def check_metaapi_connection(n_clicks):
+    if not n_clicks:
+        return no_update
+    try:
+        snapshot = get_metaapi_snapshot()
+        account = snapshot.get("account") or {}
+        price = snapshot.get("price") or {}
+        positions = snapshot.get("positions") or []
+        return html.Div([
+            html.Strong("CONNECTED • JustMarkets-Demo"),
+            html.P(f"Symbol: {snapshot.get('symbol')} • Bid: {price.get('bid')} • Ask: {price.get('ask')}", className="muted"),
+            html.P(f"Balance: {account.get('balance')} {account.get('currency') or ''} • Equity: {account.get('equity')}", className="muted"),
+            html.P(f"Open positions: {len(positions)} • Trading permission: {account.get('trade_allowed')}", className="muted"),
+            html.P("Read-only verification complete. Automatic execution remains disabled.", className="muted"),
+        ])
+    except Exception as exc:
+        return html.Div(f"MetaApi unavailable: {exc}", className="muted")
 
 
 @app.callback(
