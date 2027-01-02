@@ -88,7 +88,8 @@ def evaluate_top_down(scans: dict, frames: dict, analyses: dict, selected_label:
         reason = "The higher-timeframe bias is established, but " + ", ".join(path_conflicts) + " currently oppose it. Treat these as possible pullbacks; wait for alignment."
     elif not selected_valid:
         stage = "WATCH"
-        reason = f"The higher-timeframe path has no opposing reading through {selected_label}, but {selected_label} has no validated {expected} local setup yet."
+        anchor_note = f"{anchor} is the active higher-timeframe anchor. " if anchor else ""
+        reason = f"{anchor_note}The higher-timeframe path has no opposing reading through {selected_label}, but {selected_label} has no validated {expected} local setup yet."
     else:
         stage = "CONFIRMED"
         reason = f"{selected_label} has a validated {expected} setup and no opposing directional reading was found between {anchor} and {selected_label}."
