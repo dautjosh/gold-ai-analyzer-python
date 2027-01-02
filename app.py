@@ -43,6 +43,11 @@ _RESEARCH_COMPLETED = {}
 _RESEARCH_STARTED = {}
 RESEARCH_TIMEOUT_SECONDS = 90
 
+# Dedicated single-worker queue for read-only MetaApi connectivity checks.
+_METAAPI_EXECUTOR = ThreadPoolExecutor(max_workers=1)
+_METAAPI_LOCK = Lock()
+_METAAPI_JOBS = {}
+
 
 def card(children, class_name="panel"):
     return html.Div(children, className=class_name)
