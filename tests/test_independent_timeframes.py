@@ -43,6 +43,20 @@ def test_m1_and_m5_use_the_same_completed_candle_structure_rules():
 
 def test_opposing_other_timeframe_does_not_veto_local_trade_setup(monkeypatch):
     bars = minute_bars(260)
+    # Add a short, orderly pullback base so the test exercises MTF independence
+    # rather than failing the separate entry-distance/structural-stop checks.
+    base = float(bars.iloc[-14]["close"])
+    for index in range(len(bars) - 13, len(bars)):
+        open_price = base
+        close_price = base + 0.02
+        bars.loc[index, ["open", "high", "low", "close"]] = [
+            open_price, close_price + 0.03, open_price - 0.03, close_price
+        ]
+        base = close_price
+    monkeypatch.setattr(research_engine, "_select_entry_zone", lambda x, atr, direction, current, smc, fib: {
+        "low": round(current - 0.12, 2), "high": round(current - 0.04, 2),
+        "basis": "Test pullback zone", "distance_atr": 0.2,
+    })
     monkeypatch.setattr(research_engine, "read_timeframe", lambda df, label: "BULLISH")
     monkeypatch.setattr(research_engine, "analyze_structure", lambda x, atr: {
         "trend": "BULLISH", "liquidity_sweeps": []
