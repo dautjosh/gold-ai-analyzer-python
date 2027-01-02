@@ -137,6 +137,10 @@ def build_research(df, timeframe_scans: dict | None = None, mode: str = "SCALP",
     bull_sweep=bool(sweep and sweep["direction"]=="BULLISH")
     bear_sweep=bool(sweep and sweep["direction"]=="BEARISH")
     ema_bias=(selection.get("market_context") or {}).get("ema_trend_bias","NEUTRAL")
+    if ema_bias not in ("BULLISH", "BEARISH") and smc.get("trend") in ("BULLISH", "BEARISH"):
+        # Strategy selectors may omit optional context in test/custom adapters;
+        # the independently computed structure trend remains valid local evidence.
+        ema_bias = smc["trend"]
     trend_candidate=any(c["name"]=="TREND_PULLBACK" for c in selection["candidates"])
     bull_trend=trend_candidate and (smc["trend"]=="BULLISH" or ema_bias=="BULLISH")
     bear_trend=trend_candidate and (smc["trend"]=="BEARISH" or ema_bias=="BEARISH")

@@ -125,8 +125,14 @@ def assess_candles(frame: pd.DataFrame, interval: str, now=None, symbol: str = "
     # fresh trade permission. This prevents an old holiday/provider outage from
     # disabling an otherwise current chart indefinitely.
     recent_cutoff = now - max(FRESHNESS_LIMITS[interval] * 2, step * 3)
+    # A long historical outage can contain missing opens close to the present
+    # even when fresh candles have since resumed. Only a short gap episode
+    # close to the latest completed candle is treated as a current data issue.
     recent_gap_count = sum(
-        pd.Timestamp(stamp) >= recent_cutoff for stamp in missing_candle_opens
+        detail["missing_count"]
+        for detail in gap_details
+        if detail["missing_count"] <= 2
+        and pd.Timestamp(detail["before"]) >= recent_cutoff
     )
     if gap_count:
         preview=", ".join(stamp.isoformat() for stamp in missing_candle_opens[:5])
