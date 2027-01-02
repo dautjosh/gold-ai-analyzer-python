@@ -8,7 +8,7 @@ import time
 
 import pandas as pd
 import plotly.graph_objects as go
-from dash import Dash, Input, Output, State, dcc, html, no_update
+from dash import Dash, Input, Output, State, dcc, html, no_update, ctx
 from flask import jsonify, request
 
 from market_data import fetch_candles, derive_five_minute_candles, fetch_live_quote, MarketDataError
@@ -116,11 +116,13 @@ app.layout = html.Div([
     # without requiring the user to press the manual refresh button.
     dcc.Interval(id="signal-poll", interval=60 * 1000, n_intervals=0),
     dcc.Interval(id="research-poll", interval=2 * 1000, n_intervals=0),
+    dcc.Interval(id="metaapi-poll", interval=1500, n_intervals=0),
     # Independent lightweight quote polling: 30 seconds = at most 2 requests/minute,
     # leaving more provider capacity for historical candle and research requests.
     dcc.Interval(id="quote-poll", interval=30 * 1000, n_intervals=0),
     dcc.Store(id="market-store"),
-    dcc.Store(id="research-store")
+    dcc.Store(id="research-store"),
+    dcc.Store(id="metaapi-job-store")
 ], className="app-shell")
 
 
@@ -917,18 +919,43 @@ def health():
 
 @app.callback(
     Output("metaapi-status", "children"),
+    Output("metaapi-job-store", "data"),
+    Output("metaapi-check", "disabled"),
+    Output("metaapi-check", "children"),
     Input("metaapi-check", "n_clicks"),
+    Input("metaapi-poll", "n_intervals"),
+    State("metaapi-job-store", "data"),
     prevent_initial_call=True,
 )
-def check_metaapi_connection(n_clicks):
-    if not n_clicks:
-        return no_update
+def check_metaapi_connection(n_clicks, _poll_count, job_data):
+    # Start the SDK work off the request thread and return visible progress
+    # immediately. The polling branch only reads the Future's completion state.
+    if ctx.triggered_id == "metaapi-check":
+        with _METAAPI_LOCK:
+            existing_id = (job_data or {}).get("job_id")
+            existing = _METAAPI_JOBS.get(existing_id) if existing_id else None
+            if existing and not existing.done():
+                return html.Div("MetaApi check is already running…", className="muted"), job_data, True, "Checking…"
+            job_id = str(time.time_ns())
+            future = _METAAPI_EXECUTOR.submit(get_metaapi_snapshot)
+            _METAAPI_JOBS[job_id] = future
+        return html.Div("Checking MetaApi demo connection… this can take up to 45 seconds.", className="muted"), {"job_id": job_id}, True, "Checking…"
+
+    job_id = (job_data or {}).get("job_id")
+    if not job_id:
+        return no_update, no_update, no_update, no_update
+    with _METAAPI_LOCK:
+        future = _METAAPI_JOBS.get(job_id)
+    if future is None:
+        return html.Div("Connection check expired. Tap the button to try again.", className="muted"), None, False, "Check MetaApi connection"
+    if not future.done():
+        return no_update, no_update, True, "Checking…"
     try:
-        snapshot = get_metaapi_snapshot()
+        snapshot = future.result()
         account = snapshot.get("account") or {}
         price = snapshot.get("price") or {}
         positions = snapshot.get("positions") or []
-        return html.Div([
+        content = html.Div([
             html.Strong("CONNECTED • JustMarkets-Demo"),
             html.P(f"Symbol: {snapshot.get('symbol')} • Bid: {price.get('bid')} • Ask: {price.get('ask')}", className="muted"),
             html.P(f"Balance: {account.get('balance')} {account.get('currency') or ''} • Equity: {account.get('equity')}", className="muted"),
@@ -936,7 +963,15 @@ def check_metaapi_connection(n_clicks):
             html.P("Read-only verification complete. Automatic execution remains disabled.", className="muted"),
         ])
     except Exception as exc:
-        return html.Div(f"MetaApi unavailable: {exc}", className="muted")
+        content = html.Div([
+            html.Strong("MetaApi connection not verified"),
+            html.P(str(exc), className="muted"),
+            html.P("Check that the account is deployed and connected in MetaApi, and that XAUUSDm is available in the broker terminal.", className="muted"),
+        ])
+    finally:
+        with _METAAPI_LOCK:
+            _METAAPI_JOBS.pop(job_id, None)
+    return content, None, False, "Check MetaApi connection"
 
 
 @app.callback(
