@@ -24,6 +24,7 @@ from backtest_engine import run_backtest
 from backtest_report import render_backtest_html
 from forward_tracker import record_signal, update_outcomes, performance_summary
 from mt5_trade_journal import record_closed_trade, trade_summary
+from metaapi_gateway import get_metaapi_snapshot, MetaApiConfigurationError
 
 app = Dash(__name__, title="Gold AI Analyzer • Python", suppress_callback_exceptions=True)
 server = app.server
@@ -890,6 +891,17 @@ def forward_performance():
     if symbol and symbol not in ("XAU/USD","BTC/USD"):
         return jsonify({"error":"Unsupported symbol."}),400
     return jsonify(performance_summary(symbol))
+
+
+@server.get("/metaapi/status")
+def metaapi_status():
+    """Read-only connectivity check for the explicitly configured demo account."""
+    try:
+        return jsonify(get_metaapi_snapshot())
+    except MetaApiConfigurationError as exc:
+        return jsonify({"status":"NOT_CONFIGURED","execution_enabled":False,"error":str(exc)}), 503
+    except Exception as exc:
+        return jsonify({"status":"UNAVAILABLE","execution_enabled":False,"error":str(exc)}), 503
 
 
 @server.get("/health")
