@@ -64,3 +64,28 @@ Do not paste API keys into GitHub files or chat. Keep the existing Render enviro
 - DXY and US real-yield feeds are not connected.
 - No automated trade execution is present.
 - Evidence scores are not win probabilities, and no strategy is guaranteed profitable.
+
+
+## MetaApi demo-account connection (read-only first stage)
+
+The dashboard includes a manual **Check MetaApi connection** action. It uses the official
+`metaapi-cloud-sdk` RPC API to verify the configured MetaTrader account and read account
+information, open positions, XAUUSDm quote and contract volume/stop specifications.
+
+Configure these Render environment variables (never commit them to Git):
+
+- `METAAPI_TOKEN`: the newly generated MetaApi API token.
+- `METAAPI_ACCOUNT_ID`: the JustMarkets Gold Demo account ID.
+- `METAAPI_EXPECTED_SERVER`: must be exactly `JustMarkets-Demo`.
+- `METAAPI_SYMBOL`: must be exactly `XAUUSDm`.
+
+The bridge fails closed if the expected server or symbol differs. The dashboard status check
+does not submit, modify or close orders. The SDK's streaming connection and an explicitly
+armed demo-only execution controller are a separate follow-up stage; do not enable live
+trading or paste tokens into source code, chat, screenshots or GitHub.
+
+The user's selected execution sizing target for a future demo-only controller is 0.01 lots
+total per position. TP1 and TP2 are management milestones (for example, stop adjustments);
+TP3 closes the remaining position. This is not three separate 0.01-lot entries. Broker
+volume-step, minimum-volume, stop-distance and trade-permission checks must pass before any
+future execution is permitted.
