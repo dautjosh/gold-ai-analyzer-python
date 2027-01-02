@@ -62,7 +62,16 @@ async def _read_account_snapshot() -> dict[str, Any]:
 
         connection = account.get_rpc_connection()
         await connection.connect()
-        await connection.wait_synchronized()
+        # MetaApi can report the account as DEPLOYED while the terminal RPC
+        # subscription is still unavailable. Bound synchronization separately
+        # so the dashboard can return a useful result instead of spinning.
+        try:
+            await asyncio.wait_for(connection.wait_synchronized(), timeout=18)
+        except asyncio.TimeoutError as exc:
+            raise RuntimeError(
+                "MetaApi account is deployed, but its MT5 RPC session did not synchronize within 18 seconds. "
+                "Check the account's MetaApi region and broker connection, then retry."
+            ) from exc
 
         account_info = await connection.get_account_information()
         positions = await connection.get_positions()
